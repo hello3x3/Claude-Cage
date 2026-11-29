@@ -205,7 +205,9 @@ func (e *Egress) checkOneDNSEndpoint(ctx context.Context, client *http.Client, e
 			continue
 		}
 		ip = ip.Unmap()
-		if !e.Allows("tcp", netip.AddrPortFrom(ip, 443)) {
+		// The DNS check measures public resolution through the proxy; a
+		// private A record is not evidence that the public DoH path works.
+		if !e.AllowsPublic("tcp", netip.AddrPortFrom(ip, 443)) {
 			continue
 		}
 		text := ip.String()

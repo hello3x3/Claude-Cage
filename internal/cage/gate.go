@@ -22,6 +22,8 @@ const (
 	GateLease         = 90 * time.Second
 	DiagnosticHost    = "198.18.0.254"
 	DiagnosticAddress = "198.18.0.254:80"
+	// Older gates may report LANEnabled for SSH-only access.
+	LANPolicyRFC1918TCP = "rfc1918-tcp"
 )
 
 var ErrGateClosed = errors.New("Cage 外网未放行，请在工作台完成关键检查")
@@ -52,6 +54,9 @@ type GateStatus struct {
 	Reason         string        `json:"reason,omitempty"`
 	Counters       GateCounters  `json:"counters"`
 	Connections    int           `json:"connections"`
+	LANEnabled     bool          `json:"lan_enabled"`
+	LANPolicy      string        `json:"lan_policy,omitempty"`
+	LANConnections int           `json:"lan_connections"`
 	Report         *SafetyReport `json:"report,omitempty"`
 }
 
@@ -69,19 +74,22 @@ type EgressGate struct {
 	leaseDeadline                     time.Time // monotonic deadline; state.Until holds the public wall-clock deadline
 	timer                             *time.Timer
 	connections                       map[*gateConn]struct{}
+	lanConnections                    map[*gateConn]struct{}
 	probeRequests                     int
 }
 
-func NewEgressGate(cfg Config) (*EgressGate, error) {
-	raw, err := NewEgress(cfg)
+// NewEgressGate builds the gate. reservedLAN names extra RFC1918 prefixes that
+// stay unreachable while RFC1918 TCP is reachable; 192.168.64.0/24 is always reserved.
+func NewEgressGate(cfg Config, reservedLAN ...netip.Prefix) (*EgressGate, error) {
+	raw, err := NewEgress(cfg, reservedLAN...)
 	if err != nil {
 		return nil, err
 	}
-	diagnostic, err := NewEgress(cfg)
+	diagnostic, err := NewEgress(cfg, reservedLAN...)
 	if err != nil {
 		return nil, err
 	}
-	failed, err := NewEgress(cfg)
+	failed, err := NewEgress(cfg, reservedLAN...)
 	if err != nil {
 		return nil, err
 	}
@@ -95,11 +103,11 @@ func NewEgressGate(cfg Config) (*EgressGate, error) {
 		return nil, err
 	}
 	g := &EgressGate{config: cfg, raw: raw, diagnostic: diagnostic, failedDiagnostic: failed,
-		epochContext: ctx, cancel: cancel, connections: make(map[*gateConn]struct{}),
+		epochContext: ctx, cancel: cancel, connections: make(map[*gateConn]struct{}), lanConnections: make(map[*gateConn]struct{}),
 		state: GateStatus{Policy: SafetyPolicyVersion, RunID: hex.EncodeToString(id[:]), Configuration: cfg.Fingerprint(), Mode: GateClosed, Reason: "等待关键检查"}}
 	// DoH pools must obey revocation too; only this private transport can dial
 	// the configured resolver hostname without accepting a guest-supplied host.
-	raw.client.Transport.(*http.Transport).DialContext = g.dialDNS
+	raw.client.Transport.(*http.Transport).DialContext = g.dialProxy
 	return g, nil
 }
 
@@ -152,7 +160,29 @@ func (g *EgressGate) Status() GateStatus {
 		!g.raw.Allows("icmp", netip.MustParseAddrPort("1.1.1.1:1")) &&
 		!g.raw.Allows("tcp", netip.MustParseAddrPort("[2606:4700:4700::1111]:443")) &&
 		!g.raw.Allows("tcp", netip.MustParseAddrPort("127.0.0.1:17777"))
+	s.LANEnabled = g.raw.LANEnabled()
+	if s.LANEnabled {
+		s.LANPolicy = LANPolicyRFC1918TCP
+		// The reserved environment networks and the host itself stay closed
+		// even when RFC1918 peers are reachable.
+		gateway := netip.MustParseAddrPort("192.168.64.1:80")
+		s.PolicyVerified = s.PolicyVerified && g.raw.LANDenied(gateway) && !g.raw.Allows("tcp", gateway)
+		limaGateway := netip.MustParseAddrPort("192.168.5.2:80")
+		if g.raw.LANDenied(limaGateway) {
+			s.PolicyVerified = s.PolicyVerified && !g.raw.Allows("tcp", limaGateway)
+		}
+		s.PolicyVerified = s.PolicyVerified &&
+			!g.raw.Allows("tcp", netip.MustParseAddrPort("169.254.169.254:80")) &&
+			!g.raw.Allows("tcp", netip.MustParseAddrPort("100.64.0.1:80")) &&
+			!g.raw.Allows("icmp", netip.MustParseAddrPort("127.0.0.1:0"))
+		if _, ok := g.raw.LANProbe(); !ok {
+			// RFC1918 TCP is expected but no private destination qualifies: the policy
+			// is not wired up, so do not claim it was verified.
+			s.PolicyVerified = false
+		}
+	}
 	s.Connections = len(g.connections)
+	s.LANConnections = len(g.lanConnections)
 	if s.Report != nil {
 		r := *s.Report
 		r.Checks = append([]SafetyCheck(nil), r.Checks...)
@@ -308,11 +338,16 @@ func (g *EgressGate) armReportLeaseLocked(report SafetyReport) {
 func (g *EgressGate) Allows(network string, dst netip.AddrPort) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	// LAN access is deliberately independent of the public lease: a closed,
+	// paused or checking gate still lets the guest reach RFC1918 TCP peers.
+	if g.raw.AllowsDirect(network, dst) {
+		return true
+	}
 	active := g.validLocked(g.epoch)
 	if active && g.state.Mode == GateChecking && network == "tcp" && dst.String() == DiagnosticAddress {
 		return true
 	}
-	public := g.raw.Allows(network, dst)
+	public := g.raw.AllowsPublic(network, dst)
 	if active && g.state.Mode == GateOpen && public {
 		return true
 	}
@@ -325,7 +360,7 @@ func (g *EgressGate) Allows(network string, dst netip.AddrPort) bool {
 	if dst.Addr().Is6() {
 		g.state.Counters.IPv6Denied++
 	}
-	if !g.raw.public.Allows("tcp", dst) {
+	if !g.raw.Allows("tcp", dst) {
 		g.state.Counters.PrivateDenied++
 	}
 	return false
@@ -364,24 +399,52 @@ func (g *EgressGate) DialContext(ctx context.Context, network, addr string) (net
 	if addr == DiagnosticAddress {
 		return g.dialDiagnostic(ctx)
 	}
-	if !g.raw.Allows("tcp", dst) {
+	if dst.Addr().Unmap().IsPrivate() {
+		return g.dialLAN(ctx, dst)
+	}
+	if !g.raw.AllowsPublic("tcp", dst) {
 		return nil, ErrGateClosed
 	}
-	return g.dialDNS(ctx, network, addr)
+	return g.dialProxy(ctx, network, addr)
 }
 
-// Shared guarded dial; the resolver is the only caller allowed to supply names.
-func (g *EgressGate) dialDNS(ctx context.Context, network, addr string) (net.Conn, error) {
+// Private destinations stay on the host's LAN path, independently of the public lease.
+func (g *EgressGate) dialLAN(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
+	c, err := g.raw.dialDirect(ctx, dst)
+	if err != nil {
+		return nil, err
+	}
+	return g.trackLAN(c)
+}
+
+// dialProxy is the guarded upstream path used by the resolver and by public
+// guest traffic. The resolver is the only caller allowed to supply names.
+func (g *EgressGate) dialProxy(ctx context.Context, network, addr string) (net.Conn, error) {
 	ctx, done, epoch, err := g.operation(ctx, false)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
-	c, err := g.raw.DialContext(ctx, network, addr)
+	c, err := g.raw.DialViaProxy(ctx, network, addr)
 	if err != nil {
 		return nil, err
 	}
 	return g.track(c, epoch)
+}
+
+// trackLAN records a direct-LAN connection. The public lease does not apply.
+func (g *EgressGate) trackLAN(c net.Conn) (net.Conn, error) {
+	g.mu.Lock()
+	if len(g.lanConnections) >= 1024 {
+		g.mu.Unlock()
+		_ = c.SetDeadline(time.Now())
+		_ = c.Close()
+		return nil, ErrGateClosed
+	}
+	wrapped := &gateConn{Conn: c, gate: g, lan: true}
+	g.lanConnections[wrapped] = struct{}{}
+	g.mu.Unlock()
+	return wrapped, nil
 }
 
 func (g *EgressGate) ExchangeDNS(ctx context.Context, query *dns.Msg) (*dns.Msg, error) {
@@ -407,12 +470,16 @@ type gateConn struct {
 	net.Conn
 	gate  *EgressGate
 	epoch uint64
+	lan   bool
 	once  sync.Once
 }
 
 func (c *gateConn) valid() bool {
 	c.gate.mu.Lock()
 	defer c.gate.mu.Unlock()
+	if c.lan {
+		return true
+	}
 	return c.gate.validLocked(c.epoch)
 }
 func (c *gateConn) Read(b []byte) (int, error) {
@@ -440,7 +507,11 @@ func (c *gateConn) Close() error {
 		_ = c.Conn.SetDeadline(time.Now())
 		err = c.Conn.Close()
 		c.gate.mu.Lock()
-		delete(c.gate.connections, c)
+		if c.lan {
+			delete(c.gate.lanConnections, c)
+		} else {
+			delete(c.gate.connections, c)
+		}
 		c.gate.mu.Unlock()
 	})
 	return err

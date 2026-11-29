@@ -103,7 +103,7 @@ func (s *Server) publishGate(state cage.GateStatus) {
 	}
 	s.safety.Gate = &state
 	if state.Mode == cage.GateOpen && state.Report != nil {
-		s.safety.Report = state.Report
+		s.safety.Report = reportForDisplay(state)
 		// A repeated status poll of the old grant is not a new authorization.
 		if old == nil || old.RunID != state.RunID || old.Epoch != state.Epoch {
 			s.safety.Error = ""
@@ -113,6 +113,39 @@ func (s *Server) publishGate(state cage.GateStatus) {
 			s.proxyNetworkRetry = time.Time{}
 		}
 	}
+}
+
+// Older helpers can return an open gate with a report written before the
+// scope of LAN access was recorded. Preserve the gate's grant as issued.
+func reportForDisplay(state cage.GateStatus) *cage.SafetyReport {
+	for i, saved := range state.Report.Checks {
+		if saved.ID == "lan_access" && saved.State == cage.CheckPassed {
+			current := lanAccessCheck(state, saved.CheckedAt)
+			if current.State == cage.CheckUnknown {
+				report := *state.Report
+				report.Checks = append([]cage.SafetyCheck(nil), report.Checks...)
+				report.Checks[i] = current
+				return &report
+			}
+		}
+	}
+	return state.Report
+}
+
+func lanAccessCheck(state cage.GateStatus, checkedAt time.Time) cage.SafetyCheck {
+	check := cage.SafetyCheck{ID: "lan_access", Title: "内网 TCP 直连策略", State: cage.CheckUnknown, CheckedAt: checkedAt}
+	switch {
+	case !state.LANEnabled || state.LANPolicy != cage.LANPolicyRFC1918TCP:
+		check.Evidence = "当前运行的网络组件未报告已启用 RFC1918 全 TCP 端口直连策略。"
+		check.Remedy = "如刚更新 Cage，请重启环境后重新检测。"
+	case !state.PolicyVerified:
+		check.Evidence = "当前实例报告已启用内网 TCP 直连，策略自检尚未通过。"
+		check.Remedy = "请重新检测网络。"
+	default:
+		check.State = cage.CheckPassed
+		check.Evidence = "当前实例的策略自检已通过。规则允许宿主直连 RFC1918 内网对端的所有 TCP 端口，Cage 虚拟网段和宿主自身地址除外。暂停公网时这条规则继续生效。"
+	}
+	return check
 }
 
 // networkOpenLocked reports whether the last published gate grant still lets
@@ -234,7 +267,7 @@ func (s *Server) safetyCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) pauseNetwork(w http.ResponseWriter, r *http.Request) {
-	if err := s.pauseNetworkNow("已手动暂停外网；离线终端和文件仍可使用"); err != nil {
+	if err := s.pauseNetworkNow("已手动暂停公网。内网访问按当前环境的策略处理，离线终端和文件仍可使用。"); err != nil {
 		requestError(w, err)
 		return
 	}
@@ -922,6 +955,7 @@ func (s *Server) runSafetyCheck() (returned error) {
 	}
 	set("exit_consistency", result, message, "选择非中国大陆出口，并核对静态 IP 或允许地区；静态 IP 和不限地区均须确认出口国家，已有基准不会随重检改变")
 	report.Checks = append(report.Checks, cage.SafetyCheck{ID: "third_party_reputation", Title: "第三方 IP 信誉", State: cage.CheckUnknown, CheckedAt: time.Now(), Evidence: "未自动获取社区评分。可在 Cage 浏览器中打开补充检查；结果不替代底层隔离证据。"})
+	report.Checks = append(report.Checks, lanAccessCheck(state, time.Now()))
 	s.mu.Lock()
 	autoLanguage, location := s.preferences.AutoLanguage, s.location
 	s.mu.Unlock()

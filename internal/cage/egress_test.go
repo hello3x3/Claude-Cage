@@ -263,11 +263,11 @@ func TestDNSRetriesOnlyTransientFailuresThroughSameProxy(t *testing.T) {
 	}
 }
 
-func TestRejectHostLANAndUDP(t *testing.T) {
+func TestEgressRejectsHostReservedAndUDP(t *testing.T) {
 	e, _ := NewEgress(DefaultConfig())
-	for _, addr := range []string{"127.0.0.1:80", "10.0.0.1:80", "192.168.1.1:80", "169.254.169.254:80", "[::1]:80", "[::ffff:127.0.0.1]:80", "100.64.0.1:80"} {
+	for _, addr := range []string{"127.0.0.1:80", "192.168.64.1:80", "192.168.64.200:2022", "169.254.169.254:80", "[::1]:80", "[::ffff:127.0.0.1]:80", "100.64.0.1:80"} {
 		if e.Allows("tcp", netip.MustParseAddrPort(addr)) {
-			t.Errorf("host/LAN allowed: %s", addr)
+			t.Errorf("reserved destination allowed: %s", addr)
 		}
 	}
 	if e.Allows("udp", netip.MustParseAddrPort("1.1.1.1:53")) {
@@ -295,5 +295,47 @@ func TestProxyHostnameCannotUseHostResolver(t *testing.T) {
 	c.ProxyURL = "socks5://proxy.example:1080"
 	if c.Validate() == nil {
 		t.Fatal("proxy hostname must not trigger bootstrap DNS")
+	}
+}
+
+type recordDialer struct {
+	network, addr string
+}
+
+func (d *recordDialer) DialContext(_ context.Context, network, addr string) (net.Conn, error) {
+	d.network, d.addr = network, addr
+	client, server := net.Pipe()
+	_ = server.Close()
+	return client, nil
+}
+
+func TestAllowLANDialsDirect(t *testing.T) {
+	cfg := DefaultConfig()
+	e, err := NewEgress(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialer := &recordDialer{}
+	e.connect = dialer
+	for _, addr := range []string{"10.213.213.213:2022", "172.20.11.7:443", "192.168.12.34:8443"} {
+		dst := netip.MustParseAddrPort(addr)
+		if !e.Allows("tcp", dst) || !e.AllowsDirect("tcp", dst) || e.AllowsPublic("tcp", dst) {
+			t.Fatalf("expected direct TCP route for %s", dst)
+		}
+		conn, err := e.DialContext(t.Context(), "tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		if dialer.network != "tcp" || dialer.addr != addr {
+			t.Fatalf("direct dial to %s used %q %q", dst, dialer.network, dialer.addr)
+		}
+	}
+	if e.Allows("udp", netip.MustParseAddrPort("10.213.213.213:53")) ||
+		e.Allows("icmp", netip.MustParseAddrPort("10.213.213.213:0")) {
+		t.Fatal("LAN UDP/ICMP allowed")
+	}
+	if e.Allows("udp", netip.MustParseAddrPort("1.1.1.1:53")) || e.Allows("icmp", netip.MustParseAddrPort("1.1.1.1:0")) {
+		t.Fatal("public UDP/ICMP allowed")
 	}
 }

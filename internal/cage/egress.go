@@ -24,8 +24,10 @@ import (
 	"golang.org/x/net/proxy"
 )
 
-// Egress has one upstream and no direct fallback. It lives in the hostagent,
-// outside the VM. The guest never receives the upstream credentials.
+// Egress has one upstream and no direct fallback for public destinations. It
+// lives in the hostagent, outside the VM. The guest never receives the
+// upstream credentials. RFC1918 TCP destinations are dialled by this host
+// directly and never handed to the proxy.
 type Egress struct {
 	upstream *url.URL
 	dnsURLs  []string
@@ -86,18 +88,30 @@ func (e *Egress) dnsAnswered(index int) {
 	e.dnsPreferred.Store(int32(index))
 }
 
-func NewEgress(c Config) (*Egress, error) {
+// mandatoryReservedLAN is always kept out of direct LAN access: 192.168.64.0/24
+// is the container environment's virtual network. Lima adds its own
+// 192.168.5.0/24 through reservedLAN.
+var mandatoryReservedLAN = []netip.Prefix{netip.MustParsePrefix("192.168.64.0/24")}
+
+func NewEgress(c Config, reservedLAN ...netip.Prefix) (*Egress, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
 	u, _ := url.Parse(c.ProxyURL)
+	reserved := make([]netip.Prefix, 0, len(mandatoryReservedLAN)+len(reservedLAN))
+	reserved = append(reserved, mandatoryReservedLAN...)
+	reserved = append(reserved, reservedLAN...)
 	e := &Egress{
 		upstream:         u,
 		dnsURLs:          c.DNSEndpoints(),
 		connect:          &net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second},
 		splitClientHello: c.TLSClientHelloSplit,
+		public:           netguard.Policy{AllowLAN: true, ReservedLAN: reserved},
 	}
-	e.client = &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{Proxy: nil, DialContext: e.DialContext, ForceAttemptHTTP2: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("DNS redirect refused") }}
+	// DoH is a control path: it must always use the proxy, even when the
+	// destination happens to be a private address, so the client gets the
+	// proxy-only dialler rather than DialContext.
+	e.client = &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{Proxy: nil, DialContext: e.DialViaProxy, ForceAttemptHTTP2: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("DNS redirect refused") }}
 	return e, nil
 }
 
@@ -109,8 +123,60 @@ func (e *Egress) wrapConn(conn net.Conn) net.Conn {
 }
 
 func (e *Egress) Allows(network string, dst netip.AddrPort) bool {
-	// UDP and ICMP have no fallback. Guest DNS uses the dedicated DoH path.
-	return network == "tcp" && dst.Addr().Unmap().Is4() && e.public.Allows(network, dst)
+	// Public UDP/ICMP have no route; LAN access is TCP only.
+	if !dst.Addr().Unmap().Is4() {
+		return false
+	}
+	if e.public.AllowsDirect(network, dst) {
+		return true
+	}
+	return network == "tcp" && e.public.AllowsPublic("tcp", dst)
+}
+
+// AllowsDirect reports whether dst is an RFC1918 TCP peer this host dials
+// itself. SSH may listen on any port, so every TCP port qualifies; UDP and
+// ICMP never do.
+func (e *Egress) AllowsDirect(network string, dst netip.AddrPort) bool {
+	if network != "tcp" {
+		return false
+	}
+	return dst.Addr().Unmap().Is4() && e.public.AllowsDirect("tcp", dst)
+}
+
+// AllowsPublic reports whether dst is a public destination that goes through
+// the proxy. It never covers LAN or host addresses.
+func (e *Egress) AllowsPublic(network string, dst netip.AddrPort) bool {
+	return dst.Addr().Unmap().Is4() && e.public.AllowsPublic(network, dst)
+}
+
+// LANEnabled reports whether direct LAN access is part of this build.
+func (e *Egress) LANEnabled() bool { return e.public.AllowLAN }
+
+// LANProbe returns a private TCP destination the policy dials directly, if one
+// is available, for the gate's policy self-check.
+func (e *Egress) LANProbe() (netip.AddrPort, bool) {
+	for _, raw := range []string{"10.255.255.254:80", "172.31.255.254:80", "192.168.255.254:80"} {
+		dst := netip.MustParseAddrPort(raw)
+		if e.AllowsDirect("tcp", dst) {
+			return dst, true
+		}
+	}
+	return netip.AddrPort{}, false
+}
+
+// LANDenied reports whether dst belongs to a reserved LAN prefix. It is used
+// by PolicyVerified; it is independent of the interface list.
+func (e *Egress) LANDenied(dst netip.AddrPort) bool {
+	a := dst.Addr().Unmap().WithZone("")
+	if !a.Is4() {
+		return true
+	}
+	for _, r := range e.public.ReservedLAN {
+		if r.Contains(a) {
+			return true
+		}
+	}
+	return false
 }
 
 type bufferedConn struct {
@@ -143,9 +209,37 @@ func proxyConnectionError(ctx context.Context, action string, err error) error {
 	return usererror.Wrap(action, err, "请检查代理；请求不会改为直连。")
 }
 
-// DialContext is used for all guest TCP connections and DoH. DNS names are
-// passed to the proxy without resolving them on the host.
+// DialContext handles guest TCP connections. Private IP literals must pass
+// the direct LAN policy. Public destinations and DNS names use the proxy.
 func (e *Egress) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if network != "tcp" && network != "tcp4" && network != "tcp6" {
+		return nil, errors.New("cage permits TCP only")
+	}
+	if dst, err := netip.ParseAddrPort(addr); err == nil && dst.Addr().Unmap().IsPrivate() {
+		return e.dialDirect(ctx, dst)
+	}
+	return e.DialViaProxy(ctx, network, addr)
+}
+
+// dialDirect is the only direct path. It is chosen for allowed LAN addresses
+// and never falls back to the proxy: a private destination sent to a remote
+// proxy would reach the proxy's network, not this host's LAN.
+func (e *Egress) dialDirect(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
+	if !e.AllowsDirect("tcp", dst) {
+		return nil, ErrGateClosed
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	conn, err := e.connect.DialContext(ctx, "tcp", dst.String())
+	if err != nil {
+		return nil, usererror.Wrap("直连内网地址", err, "内网直连失败；请求不会改为经代理。")
+	}
+	return e.wrapConn(conn), nil
+}
+
+// DialViaProxy connects through the configured upstream for every destination,
+// including numeric private addresses. Hostnames are resolved by the upstream.
+func (e *Egress) DialViaProxy(ctx context.Context, network, addr string) (net.Conn, error) {
 	if network != "tcp" && network != "tcp4" && network != "tcp6" {
 		return nil, errors.New("cage permits TCP only")
 	}

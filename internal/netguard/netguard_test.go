@@ -238,3 +238,68 @@ func TestHostAddressDiscoveryFollowsChangesAndFailsClosed(t *testing.T) {
 		t.Fatal("did not recover after address removal and successful discovery")
 	}
 }
+
+// AllowLAN opens RFC1918 peers but never the reserved environment networks,
+// the host itself, public UDP/ICMP or IPv6.
+func TestAllowLAN(t *testing.T) {
+	p := &Policy{AllowLAN: true, ReservedLAN: []netip.Prefix{netip.MustParsePrefix("192.168.64.0/24")}}
+	for dst, want := range map[string]bool{
+		"10.1.2.3:22":        true,
+		"172.16.5.5:80":      true,
+		"172.31.255.254:443": true,
+		"192.168.1.10:80":    true,
+		"192.168.64.1:80":    false,
+		"192.168.64.2:22":    false,
+		"127.0.0.1:80":       false,
+		"169.254.169.254:80": false,
+		"100.64.0.1:80":      false,
+		"1.1.1.1:443":        true,
+		"[fd00::1]:80":       false,
+		"224.0.0.251:5353":   false,
+		"198.18.0.1:80":      false,
+	} {
+		if got := p.Allows("tcp", ap(dst)); got != want {
+			t.Errorf("tcp %s: %v", dst, got)
+		}
+	}
+	if p.AllowsDirect("udp", ap("1.1.1.1:53")) {
+		t.Error("public UDP direct")
+	}
+	if p.Allows("udp", ap("10.1.2.3:53")) || p.Allows("icmp", ap("10.1.2.3:0")) {
+		t.Error("LAN UDP/ICMP allowed")
+	}
+	if !p.AllowsDirect("tcp", ap("10.1.2.3:80")) {
+		t.Error("LAN not direct")
+	}
+	if p.AllowsDirect("tcp", ap("1.1.1.1:80")) {
+		t.Error("public direct")
+	}
+	if p.AllowsDirect("tcp", ap("192.168.64.1:80")) {
+		t.Error("reserved direct")
+	}
+	if !p.AllowsPublic("tcp", ap("1.1.1.1:80")) {
+		t.Error("public refused")
+	}
+	if p.AllowsPublic("tcp", ap("10.1.2.3:80")) {
+		t.Error("LAN counted as public")
+	}
+}
+
+// A host address stays unreachable even when it is inside RFC1918.
+func TestAllowLANDeniesHostAddress(t *testing.T) {
+	p := &Policy{AllowLAN: true}
+	dst := ap("10.213.213.213:80")
+	discover := func() ([]net.Addr, error) {
+		return []net.Addr{&net.IPNet{IP: net.ParseIP("10.213.213.213")}}, nil
+	}
+	if p.allows("tcp", dst, discover) {
+		t.Fatal("own LAN address reachable")
+	}
+	if p.allowsDirect("tcp", dst, discover) {
+		t.Fatal("own LAN address direct")
+	}
+	discover = func() ([]net.Addr, error) { return nil, os.ErrPermission }
+	if p.allowsDirect("tcp", dst, discover) {
+		t.Fatal("direct without interface information")
+	}
+}

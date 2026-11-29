@@ -6,6 +6,7 @@ package limaembed
 import (
 	"context"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -33,6 +34,11 @@ import (
 	"github.com/sylvinus/agent-vm/internal/state"
 	"github.com/sylvinus/agent-vm/internal/vmname"
 )
+
+// limaLANReserved is the Lima usernet subnet. Inside RFC1918 it must stay
+// unreachable from the guest even when LAN access is enabled, or the guest
+// would reach the virtual gateway and DNS addresses directly.
+var limaLANReserved = netip.MustParsePrefix("192.168.5.0/24")
 
 // Run runs args (os.Args[1:]) when they are a command Lima's libraries start
 // this executable for, as limactl would, and reports whether they were. Such
@@ -104,14 +110,14 @@ func Run(args []string) bool {
 		if name == vmname.Template+"-building" {
 			// The base builder installs trusted tooling before any project is
 			// mounted. Project VMs always start with the external gate closed.
-			egress, err := cage.NewEgress(cfg)
+			egress, err := cage.NewEgress(cfg, limaLANReserved)
 			if err != nil {
 				logrus.Fatal(err)
 			}
 			usernet.Outbound, usernet.GuestDial = egress.Allows, egress.DialContext
 			usernet.DNSExchange, dns.Exchange = egress.ExchangeDNS, egress.ExchangeDNS
 		} else {
-			gate, err := cage.NewEgressGate(cfg)
+			gate, err := cage.NewEgressGate(cfg, limaLANReserved)
 			if err != nil {
 				logrus.Fatal(err)
 			}

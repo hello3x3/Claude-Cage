@@ -4,9 +4,47 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/sylvinus/agent-vm/internal/cage"
 )
+
+func TestLANAccessReportRequiresCurrentTCPPolicy(t *testing.T) {
+	checkedAt := time.Now()
+	for _, tc := range []struct {
+		name   string
+		status string
+		want   cage.CheckState
+	}{
+		{"older helper", `{"policy_verified":true}`, cage.CheckUnknown},
+		{"legacy LAN flag", `{"lan_enabled":true,"policy_verified":true}`, cage.CheckUnknown},
+		{"different LAN policy", `{"lan_enabled":true,"lan_policy":"ssh","policy_verified":true}`, cage.CheckUnknown},
+		{"disabled", `{"lan_enabled":false,"lan_policy":"rfc1918-tcp","policy_verified":true}`, cage.CheckUnknown},
+		{"unverified", `{"lan_enabled":true,"lan_policy":"rfc1918-tcp"}`, cage.CheckUnknown},
+		{"verified TCP policy", `{"lan_enabled":true,"lan_policy":"rfc1918-tcp","policy_verified":true}`, cage.CheckPassed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var status cage.GateStatus
+			if err := json.Unmarshal([]byte(tc.status), &status); err != nil {
+				t.Fatal(err)
+			}
+			check := lanAccessCheck(status, checkedAt)
+			if check.State != tc.want || check.Critical || !check.CheckedAt.Equal(checkedAt) || check.Evidence == "" {
+				t.Fatalf("unexpected LAN policy evidence: %+v", check)
+			}
+		})
+	}
+}
+
+func TestLegacyLANReportKeepsOriginalGrant(t *testing.T) {
+	report := &cage.SafetyReport{Checks: []cage.SafetyCheck{
+		{ID: "lan_access", State: cage.CheckPassed, CheckedAt: time.Now()},
+	}}
+	display := reportForDisplay(cage.GateStatus{Mode: cage.GateOpen, LANEnabled: true, PolicyVerified: true, Report: report})
+	if display.Checks[0].State != cage.CheckUnknown || report.Checks[0].State != cage.CheckPassed {
+		t.Fatal("legacy LAN report must show missing evidence and preserve the original gate grant")
+	}
+}
 
 func TestLinuxDNSRequiresTCPObservations(t *testing.T) {
 	var observation guestObservation

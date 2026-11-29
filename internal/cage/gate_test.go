@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -374,5 +375,97 @@ func TestGateElapsedDeadlineStillAppliesAfterWallClockMovesBack(t *testing.T) {
 	}
 	if got := g.Status(); got.Mode != GateClosed {
 		t.Fatal("expired monotonic deadline did not close the gate")
+	}
+}
+
+type pipeDialer struct {
+	calls atomic.Int32
+	addr  string
+}
+
+func (d *pipeDialer) DialContext(_ context.Context, _, addr string) (net.Conn, error) {
+	d.calls.Add(1)
+	d.addr = addr
+	client, server := net.Pipe()
+	_ = server.Close()
+	return client, nil
+}
+
+// LAN access is a separate policy: it works from the first moment the
+// environment runs and is not tied to the public lease.
+func TestLANWorksWhileGateClosed(t *testing.T) {
+	cfg := DefaultConfig()
+	g, err := NewEgressGate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { g.Close("test complete") })
+	dialer := &pipeDialer{}
+	g.raw.connect = dialer
+	lan := netip.MustParseAddrPort("10.213.213.213:80")
+	if state := g.Status(); state.Mode != GateClosed || !state.LANEnabled || state.LANPolicy != LANPolicyRFC1918TCP {
+		t.Fatalf("unexpected state: %+v", state)
+	}
+	if !g.Allows("tcp", lan) {
+		t.Fatal("LAN TCP refused while closed")
+	}
+	if g.Allows("udp", netip.MustParseAddrPort("10.213.213.213:53")) ||
+		g.Allows("icmp", netip.MustParseAddrPort("10.213.213.213:0")) {
+		t.Fatal("LAN UDP/ICMP allowed")
+	}
+	if g.Allows("tcp", netip.MustParseAddrPort("1.1.1.1:443")) {
+		t.Fatal("public TCP allowed while closed")
+	}
+	conn, err := g.DialContext(context.Background(), "tcp", lan.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dialer.calls.Load() != 1 || dialer.addr != lan.String() {
+		t.Fatalf("direct dialer calls=%d addr=%q", dialer.calls.Load(), dialer.addr)
+	}
+	if got := g.Status().LANConnections; got != 1 {
+		t.Fatalf("LAN connections = %d", got)
+	}
+	_ = conn.Close()
+	if got := g.Status().LANConnections; got != 0 {
+		t.Fatalf("LAN connections after close = %d", got)
+	}
+}
+
+func TestLANRecheckDeniesWithoutDialingProxy(t *testing.T) {
+	g := fixtureGate(t)
+	dst := netip.MustParseAddrPort("10.213.213.213:2022")
+	if !g.Allows("tcp", dst) {
+		t.Fatal("expected the initial LAN decision to allow the peer")
+	}
+	// Model a peer that no longer passes policy when the dial begins.
+	g.raw.public.ReservedLAN = append(g.raw.public.ReservedLAN, netip.PrefixFrom(dst.Addr(), 32))
+	dialer := &recordDialer{}
+	g.raw.connect = dialer
+	if _, err := g.dialLAN(t.Context(), dst); err != ErrGateClosed {
+		t.Fatalf("LAN dial after policy change: %v", err)
+	}
+	if _, err := g.raw.DialContext(t.Context(), "tcp", dst.String()); err != ErrGateClosed {
+		t.Fatalf("guest dial after policy change: %v", err)
+	}
+	if dialer.addr != "" {
+		t.Fatalf("denied LAN peer triggered dial to %s", dialer.addr)
+	}
+}
+
+func TestLANReservedAndHostStayClosed(t *testing.T) {
+	cfg := DefaultConfig()
+	g, err := NewEgressGate(cfg, netip.MustParsePrefix("192.168.5.0/24"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { g.Close("test complete") })
+	for _, dst := range []string{"192.168.64.1:80", "192.168.5.2:80", "127.0.0.1:80", "169.254.169.254:80", "100.64.0.1:80"} {
+		if g.Allows("tcp", netip.MustParseAddrPort(dst)) {
+			t.Errorf("reserved %s allowed", dst)
+		}
+	}
+	if !g.Status().PolicyVerified {
+		t.Fatal("LAN policy not verified")
 	}
 }

@@ -1,13 +1,51 @@
 package workbench
 
 import (
+	"context"
+	"errors"
 	"net"
+	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/sylvinus/agent-vm/internal/cage"
 	"github.com/sylvinus/agent-vm/internal/managedproxy"
 )
+
+func TestSubscriptionClientUsesSelectedProxyForPrivateDestinations(t *testing.T) {
+	s := testServer(t)
+	client, err := s.subscriptionClient(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := client.Transport.(*http.Transport)
+	const privateURL = "https://10.213.213.213/subscription"
+	const redirectURL = "https://subscription.example/redirect"
+	transport.RegisterProtocol("https", browserTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != redirectURL {
+			return nil, http.ErrSkipAltProtocol
+		}
+		return &http.Response{StatusCode: http.StatusTemporaryRedirect,
+			Header: http.Header{"Location": {privateURL}}, Body: http.NoBody}, nil
+	}))
+	// Cancel before dialing so a routing regression cannot open a LAN socket.
+	// The dialer reports which hop failed even when the operation was canceled.
+	dial := transport.DialContext
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		ctx, cancel := context.WithCancel(ctx)
+		cancel()
+		return dial(ctx, network, addr)
+	}
+	for _, start := range []string{privateURL, redirectURL} {
+		_, err := client.Get(start)
+		var failedURL *url.Error
+		if !errors.As(err, &failedURL) || failedURL.URL != privateURL ||
+			!errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "SOCKS5") {
+			t.Fatalf("fetch from %s: expected private URL to use the selected SOCKS5 proxy, got %v", start, err)
+		}
+	}
+}
 
 func TestFailedSubscriptionRefreshKeepsWorkingNodesAndSecretsPrivate(t *testing.T) {
 	s := testServer(t)

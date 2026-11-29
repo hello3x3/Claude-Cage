@@ -57,7 +57,7 @@ func TestProxyRelayReleasesFinishedConnection(t *testing.T) {
 			defer src.Close()
 			ctx := t.Context()
 			relay := tcpproxy.DialProxy{DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
-				return gate.dialDNS(ctx, "tcp", "ipv4.icanhazip.com:443")
+				return gate.dialProxy(ctx, "tcp", "ipv4.icanhazip.com:443")
 			}}
 			done := make(chan struct{})
 			go func() { relay.HandleConn(src); close(done) }()

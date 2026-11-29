@@ -100,7 +100,12 @@ func (m *nodeListeners) prepare(id string) error {
 	route := &nodeHandler{parent: m.gate, raw: raw, fingerprint: fingerprint, life: life, verify: func(ctx context.Context) error {
 		return m.verify(ctx, raw, cfg, filepath.Join(managedproxy.Dir(profile), "account-policy", id+".json"), LocationLookupOptions(m.configPath))
 	}}
-	server := &http.Server{Handler: route, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 20 * time.Second, MaxHeaderBytes: 4096}
+	server := &http.Server{
+		Handler: route, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 20 * time.Second, MaxHeaderBytes: 4096,
+		// Retiring a node cancels in-flight dials and CONNECT tunnels even
+		// after net/http has handed their client sockets to the handler.
+		BaseContext: func(net.Listener) context.Context { return life },
+	}
 	if m.routes == nil {
 		m.routes = map[string]*nodeListener{}
 	}
@@ -315,6 +320,23 @@ func (n *nodeHandler) monitor() {
 	}
 }
 func (n *nodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	dst, dstErr := netip.ParseAddrPort(r.Host)
+	// TCP to a private network is host-local, not this account's exit. It
+	// follows the environment's LAN policy and works even while the public
+	// gate is closed, so the account namespace matches the normal terminal.
+	if r.Method == "CONNECT" && dstErr == nil && dst.Addr().Unmap().IsPrivate() {
+		upstream, err := n.parent.dialLAN(r.Context(), dst)
+		if err != nil {
+			if errors.Is(err, ErrGateClosed) {
+				http.Error(w, "closed", http.StatusForbidden)
+			} else {
+				http.Error(w, "unavailable", http.StatusBadGateway)
+			}
+			return
+		}
+		n.tunnel(r.Context(), w, upstream)
+		return
+	}
 	ctx, done, epoch, err := n.parent.operation(r.Context(), false)
 	if err != nil {
 		http.Error(w, "closed", 403)
@@ -351,12 +373,12 @@ func (n *nodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write(wire)
 		return
 	}
-	dst, err := netip.ParseAddrPort(r.Host)
-	if r.Method != "CONNECT" || err != nil || !n.raw.Allows("tcp", dst) {
+	// Public traffic keeps this account's exit-node semantics.
+	if r.Method != "CONNECT" || dstErr != nil || !n.raw.AllowsPublic("tcp", dst) {
 		http.Error(w, "denied", 403)
 		return
 	}
-	upstream, err := n.raw.DialContext(ctx, "tcp", dst.String())
+	upstream, err := n.raw.DialViaProxy(ctx, "tcp", dst.String())
 	if err != nil {
 		http.Error(w, "unavailable", 502)
 		return
@@ -366,12 +388,6 @@ func (n *nodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "closed", 403)
 		return
 	}
-	defer upstream.Close()
-	peer, buf, err := w.(http.Hijacker).Hijack()
-	if err != nil {
-		return
-	}
-	defer peer.Close()
 	n.mu.Lock()
 	n.active++
 	if !n.monitoring {
@@ -380,19 +396,32 @@ func (n *nodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	n.mu.Unlock()
 	defer func() { n.mu.Lock(); n.active--; n.mu.Unlock() }()
-	onClose := context.AfterFunc(ctx, func() { upstream.Close(); peer.Close() })
+	n.tunnel(ctx, w, upstream)
+}
+
+// tunnel hands an established upstream connection to the account relay after
+// an HTTP CONNECT acknowledgement. The caller owns any exit-node monitoring;
+// ctx cancellation tears both sides down.
+func (n *nodeHandler) tunnel(ctx context.Context, w http.ResponseWriter, upstream net.Conn) {
+	defer upstream.Close()
+	peer, buf, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		return
+	}
+	defer peer.Close()
+	onClose := context.AfterFunc(ctx, func() { _ = upstream.Close(); _ = peer.Close() })
 	defer onClose()
-	peer.SetDeadline(time.Time{})
+	_ = peer.SetDeadline(time.Time{})
 	if _, err = buf.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil || buf.Flush() != nil {
 		return
 	}
 	go func() {
 		_, err := io.Copy(upstream, buf.Reader)
 		if err != nil || closeWrite(upstream) != nil {
-			upstream.Close()
+			_ = upstream.Close()
 		}
 	}()
-	io.Copy(peer, upstream)
+	_, _ = io.Copy(peer, upstream)
 }
 
 func (c *GateClient) PrepareAccountNode(ctx context.Context, id string) (string, error) {

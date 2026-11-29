@@ -37,6 +37,15 @@ type Policy struct {
 	// reach, subdomains included: an address is reachable once agent-vm's
 	// DNS gave it for one of them.
 	Domains []string
+	// AllowLAN permits RFC1918 IPv4 TCP destinations (10/8, 172.16/12,
+	// 192.168/16) that this host can route to, except ReservedLAN and any
+	// address an interface of this machine owns. Cage's Egress narrows this
+	// further to SSH. Off in this generic policy; Cage always turns it on.
+	AllowLAN bool
+	// ReservedLAN are prefixes inside RFC1918 that stay unreachable even
+	// with AllowLAN, such as Cage's own virtual network. The gateway of the
+	// running environment always belongs here.
+	ReservedLAN []netip.Prefix
 
 	mu       sync.Mutex
 	resolved map[netip.Addr]time.Time
@@ -175,7 +184,8 @@ func internal(a netip.Addr) bool {
 }
 
 // Allows reports whether the guest may reach dst over network ("tcp" or
-// "udp": nothing else is allowed).
+// "udp": nothing else is allowed). With AllowLAN, RFC1918 TCP addresses are
+// reachable too; they are dialled by the host instead of the proxy.
 func (p *Policy) Allows(network string, dst netip.AddrPort) bool {
 	return p.allows(network, dst, net.InterfaceAddrs)
 }
@@ -193,6 +203,66 @@ func (p *Policy) allows(network string, dst netip.AddrPort, interfaceAddrs func(
 			return true
 		}
 	}
+	if p.allowsDirect(network, dst, interfaceAddrs) {
+		return true
+	}
+	// Keep the historical direct-path semantics for public UDP; Cage's
+	// Egress layer still refuses public UDP and ICMP on its own.
+	if network != "tcp" && network != "udp" {
+		return false
+	}
+	return p.allowsPublicAddr(a, interfaceAddrs)
+}
+
+// AllowsDirect reports whether dst must be dialled by this host instead of a
+// proxy: an RFC1918 TCP destination the guest may reach, minus the reserved
+// prefixes and the host's own addresses. Public destinations never qualify.
+func (p *Policy) AllowsDirect(network string, dst netip.AddrPort) bool {
+	return p.allowsDirect(network, dst, net.InterfaceAddrs)
+}
+
+func (p *Policy) allowsDirect(network string, dst netip.AddrPort, interfaceAddrs func() ([]net.Addr, error)) bool {
+	if p.Open {
+		return true
+	}
+	if !dst.IsValid() || network != "tcp" {
+		return false
+	}
+	a := dst.Addr().Unmap().WithZone("")
+	if !p.lanAllowed(a) {
+		return false
+	}
+	return offHost(a, interfaceAddrs)
+}
+
+// AllowsPublic reports whether dst is a public destination the guest may
+// reach. It never returns true for a private or host address, whatever
+// AllowLAN says.
+func (p *Policy) AllowsPublic(network string, dst netip.AddrPort) bool {
+	if p.Open {
+		return true
+	}
+	if !dst.IsValid() || network != "tcp" {
+		return false
+	}
+	return p.allowsPublicAddr(dst.Addr().Unmap().WithZone(""), net.InterfaceAddrs)
+}
+
+// lanAllowed is the address half of AllowLAN: RFC1918 IPv4 that is not one of
+// the reserved prefixes. offHost is checked separately, after this cheap test.
+func (p *Policy) lanAllowed(a netip.Addr) bool {
+	if !p.AllowLAN || !a.Is4() || !a.IsPrivate() {
+		return false
+	}
+	for _, r := range p.ReservedLAN {
+		if r.Contains(a) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *Policy) allowsPublicAddr(a netip.Addr, interfaceAddrs func() ([]net.Addr, error)) bool {
 	if internal(a) || !offHost(a, interfaceAddrs) {
 		return false
 	}
