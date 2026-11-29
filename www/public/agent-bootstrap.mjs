@@ -8,7 +8,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
-const repo = 'Lee-xeo/Claude-Cage';
+const repo = 'hello3x3/Claude-Cage';
 const protocol = 1;
 export class BootstrapError extends Error {
   constructor(code, message, nextAction) { super(message); this.code = code; this.next_action = nextAction; }
@@ -50,6 +50,10 @@ export async function httpsResponse(url, fetchImpl = fetch, method = 'GET', sign
   for (let redirects = 0; redirects <= 5; redirects++) {
     const parsed = new URL(url);
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password) fail('unsafe_download', 'Only public HTTPS downloads without embedded credentials are supported.');
+    if ((parsed.hostname === 'api.github.com' && !parsed.pathname.startsWith(`/repos/${repo}/releases/`)) ||
+        (parsed.hostname === 'github.com' && !parsed.pathname.startsWith(`/${repo}/releases/`))) {
+      fail('unsafe_download', 'The GitHub URL is outside the configured release repository.');
+    }
     let response;
     try {
       response = await fetchImpl(parsed, { method, redirect: 'manual', signal: signal ?? AbortSignal.timeout(waitTimeout), headers: { 'User-Agent': 'Cage-Agent-Bootstrap/1', Accept: 'application/json, application/octet-stream' } });
@@ -92,7 +96,7 @@ export function selectAsset(release, options) {
   if (!asset || !sums) fail('asset_unavailable', 'This release has no matching package and checksum manifest. Choose a published release containing both.');
   if (!Number.isSafeInteger(asset.size) || asset.size <= 0) fail('invalid_release', 'The package has no valid published size.');
   for (const item of [asset, sums]) {
-    if (item.browser_download_url !== `https://github.com/${repo}/releases/download/${tag}/${item.name}`) fail('invalid_release', 'Unexpected release asset origin.');
+    if (item.browser_download_url !== releaseAssetURL(tag, item.name)) fail('invalid_release', 'Unexpected release asset origin.');
   }
   return { asset, sums, unsigned, tag, version };
 }
@@ -104,7 +108,9 @@ export function checksumFor(manifest, name) {
 }
 
 const suffixes = { 'darwin-arm64': 'macos-arm64.dmg', 'darwin-amd64': 'macos-amd64.dmg', 'linux-amd64': 'linux-amd64.deb', 'win32-amd64': 'windows-amd64-setup.exe' };
-const downloadURL = (tag, name) => `https://github.com/${repo}/releases/download/${tag}/${name}`;
+export function releaseAssetURL(tag, name) {
+  return `https://github.com/${repo}/releases/download/${tag}/${name}`;
+}
 
 // A published release's static files carry everything a plan needs: the
 // SHA256SUMS manifest names the packages, and the package URL reports its
@@ -134,8 +140,8 @@ async function publishedSize(url, fetchImpl) {
 }
 
 async function staticSelection(tag, options, fetchImpl) {
-  const selected = selectStaticAsset(tag, await boundedText(downloadURL(tag, 'SHA256SUMS'), fetchImpl), options);
-  const url = downloadURL(tag, selected.name);
+  const selected = selectStaticAsset(tag, await boundedText(releaseAssetURL(tag, 'SHA256SUMS'), fetchImpl), options);
+  const url = releaseAssetURL(tag, selected.name);
   return { tag, asset: selected.name, url, size: await publishedSize(url, fetchImpl), sha256: selected.sha256, unsigned: selected.unsigned };
 }
 

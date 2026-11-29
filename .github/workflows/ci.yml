@@ -2,10 +2,10 @@ name: Three-platform checks and test packages
 on:
   # The website and user guides have their own workflow (www.yml) and are in
   # no package, so changes limited to them skip the three-platform builds.
-  # Branches are checked once, through their pull request (pr-checks.yml calls
-  # this workflow). A branch without a pull request can be run by hand.
+  # The fork release workflow uses push builds from rfc1918-tcp.
+  # Other branches are checked through pr-checks.yml or a manual run.
   push:
-    branches: [main, codex/rfc1918-tcp-egress]
+    branches: [main, rfc1918-tcp]
     paths-ignore:
       - 'README*.md'
       - 'www/**'

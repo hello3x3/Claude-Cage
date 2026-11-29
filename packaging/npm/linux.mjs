@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { lstat, realpath } from 'node:fs/promises';
+import { releaseAssetURL } from '../../www/public/agent-bootstrap.mjs';
 import { parseVersion } from './version.mjs';
 
 const cli = '/usr/lib/claude-cage/cage';
@@ -53,7 +54,7 @@ export async function installRelease(plan) {
   const version = plan.release.slice(1);
   parseVersion(version);
   const name = `Cage-${version}-linux-amd64.deb`;
-  const url = `https://github.com/Lee-xeo/Claude-Cage/releases/download/v${version}/${name}`;
+  const url = releaseAssetURL('v' + version, name);
   if (plan.release !== 'v' + version || plan.asset !== name || plan.url !== url || plan.platform !== 'linux-amd64' ||
       !/^[a-f0-9]{64}$/.test(plan.sha256) || !Number.isSafeInteger(plan.size) || plan.size <= 0 || plan.size > 2 ** 31) {
     throw new Error('Invalid official Debian release information.');

@@ -15,7 +15,7 @@ const maxChecksums = 64 * 1024;
 // The in-place updater of every published App rejects a larger installer.
 const maxInstaller = 512 * 1024 * 1024;
 
-async function releaseNames() {
+export async function releaseNames() {
   const version = (await readFile(new URL('../VERSION', import.meta.url), 'utf8')).trim();
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error('Invalid repository VERSION');
   const dependencies = JSON.parse(await readFile(new URL('../packaging/windows/dependencies.json', import.meta.url), 'utf8'));
@@ -47,7 +47,7 @@ async function regularFile(path) {
   return info;
 }
 
-async function readManifest(directory) {
+export async function readManifest(directory) {
   const path = join(directory, 'SHA256SUMS');
   const info = await regularFile(path);
   if (!info.size || info.size > maxChecksums) throw new Error(`Invalid SHA256SUMS size: ${directory}`);
@@ -99,12 +99,6 @@ async function verifyAndStage(source, digest, destination, installer) {
 export async function prepareReleaseAssets({ inputs, output }) {
   if (!Array.isArray(inputs) || !inputs.length || !output) throw new Error('Provide --output and at least one platform release directory');
   const target = resolve(output);
-  try {
-    await lstat(target);
-    throw new Error(`Output must be a new directory; existing release assets are never overwritten: ${target}`);
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
   const names = await releaseNames();
   const all = new Map();
   const inputsToVerify = [];
@@ -145,6 +139,16 @@ export async function prepareReleaseAssets({ inputs, output }) {
   // only its DMG; its source must arrive from the Apple Silicon output.
   if (intelInputs && !all.has(names.macSource)) throw new Error('Intel macOS release requires the macOS Mihomo source from the Apple Silicon output');
 
+  return stageVerifiedAssets({ target, version: names.version, all, inputsToVerify });
+}
+
+export async function stageVerifiedAssets({ target, version, all, inputsToVerify }) {
+  try {
+    await lstat(target);
+    throw new Error(`Output must be a new directory; existing release assets are never overwritten: ${target}`);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
   const staging = await mkdtemp(join(tmpdir(), 'cage-release-assets-'));
   const created = [];
   let ownsTarget = false;
@@ -166,7 +170,7 @@ export async function prepareReleaseAssets({ inputs, output }) {
     }
     await writeFile(join(target, 'SHA256SUMS'), checksums, { flag: 'wx', mode: 0o644 });
     created.push('SHA256SUMS');
-    return { version: names.version, directory: target, assets: sorted.map(([name]) => name) };
+    return { version, directory: target, assets: sorted.map(([name]) => name) };
   } catch (error) {
     if (ownsTarget) {
       // Delete only our files. Preserve any unexpected concurrently added file.

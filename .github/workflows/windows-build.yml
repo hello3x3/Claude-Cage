@@ -48,6 +48,22 @@ jobs:
         env:
           CAGE_BUILD_REF: ${{ inputs.ref }}
         run: ./scripts/ci-windows-build.ps1
+      - name: Include the Windows runtime's corresponding sources for the fork release
+        if: github.repository == 'hello3x3/Claude-Cage' && matrix.os == 'windows-2025'
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $dependencies = Get-Content packaging/windows/dependencies.json -Raw | ConvertFrom-Json
+          $name = "qemu-$($dependencies.qemu.version)-windows-full-source.tar.gz"
+          $output = "_output/releases/$version/windows"
+          $identity = Get-Content _output/windows-qemu-sources/source-identity.json -Raw | ConvertFrom-Json
+          $manifest = '_output/windows-amd64/app/resources/runtime/qemu/cage-build.json'
+          if ((Get-FileHash $manifest -Algorithm SHA256).Hash -ne $identity.runtimeManifestHash) {
+            throw 'The source archive belongs to a different QEMU runtime.'
+          }
+          Move-Item -LiteralPath _output/windows-qemu-sources/full-source.tar.gz -Destination "$output/$name"
+          $hash = (Get-FileHash "$output/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $identity.sha256) { throw 'QEMU source archive checksum mismatch.' }
+          Add-Content -LiteralPath "$output/SHA256SUMS" -Encoding utf8 -Value "$hash  $name"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.artifact_name }}-${{ matrix.os }}

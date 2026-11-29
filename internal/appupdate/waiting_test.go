@@ -13,9 +13,7 @@ import (
 )
 
 func TestUpdateCheckWaitsForProxyButDownloadReportsFailure(t *testing.T) {
-	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
-	t.Setenv("NO_PROXY", "")
-	t.Setenv("no_proxy", "")
+	setTestHTTPSProxy(t, "http://127.0.0.1:1")
 	for _, operation := range []string{"check", "download"} {
 		t.Run(operation, func(t *testing.T) {
 			profile := t.TempDir()

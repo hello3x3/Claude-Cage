@@ -11,7 +11,7 @@ cage_bootstrap_tmp=$(mktemp -d)
 trap 'rm -rf "$cage_bootstrap_tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 if ! curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --connect-timeout 15 --max-time 120 \
-  https://claude-cage.com/agent-bootstrap.mjs -o "$cage_bootstrap_tmp/bootstrap.mjs"; then
+  https://raw.githubusercontent.com/hello3x3/Claude-Cage/rfc1918-tcp/www/public/agent-bootstrap.mjs -o "$cage_bootstrap_tmp/bootstrap.mjs"; then
   printf '%s\n' '{"protocol":1,"status":"error","error":{"code":"download_failed","message":"Could not download the public Cage bootstrap. No application or profile was changed.","next_action":"check_connectivity"}}'
   exit 1
 fi

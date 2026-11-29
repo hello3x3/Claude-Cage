@@ -14,6 +14,7 @@ import (
 )
 
 const repositoryAPI = "https://api.github.com/repos/" + repository
+const sourceCommitPath = "commits/rfc1918-tcp"
 
 // CheckItem keeps independent failures visible without discarding other results.
 type CheckItem struct {
@@ -88,7 +89,7 @@ func checkSource(ctx context.Context, client *http.Client, current string) Check
 	var latest struct {
 		SHA string `json:"sha"`
 	}
-	if err := metadata(ctx, client, repositoryAPI+"/commits/main", &latest); err != nil {
+	if err := metadata(ctx, client, repositoryAPI+"/"+sourceCommitPath, &latest); err != nil {
 		return checkFailure(err)
 	}
 	if !validCommit(latest.SHA) {
@@ -112,7 +113,7 @@ func checkSource(ctx context.Context, client *http.Client, current string) Check
 		failure.Commit = latest.SHA
 		return failure
 	}
-	// GitHub describes the main-branch head relative to the executable's base.
+	// GitHub describes the tracked branch head relative to the executable's base.
 	switch comparison.Status {
 	case "ahead":
 		item.Status = "available"

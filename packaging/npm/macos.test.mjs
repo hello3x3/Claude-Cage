@@ -32,7 +32,7 @@ test('rejects altered disk image before launching a system installer', { skip: p
     const arch = process.arch === 'arm64' ? 'arm64' : 'amd64';
     const asset = `Cage-0.2.2-macos-${arch}.dmg`;
     const plan = { release: 'v0.2.2', asset, platform: 'darwin-' + arch, size: 3, path: join(dir, asset),
-      url: 'https://github.com/Lee-xeo/Claude-Cage/releases/download/v0.2.2/' + asset,
+      url: 'https://github.com/hello3x3/Claude-Cage/releases/download/v0.2.2/' + asset,
       sha256: createHash('sha256').update('old').digest('hex') };
     await writeFile(plan.path, 'new');
     await assert.rejects(installRelease(plan, null), /SHA-256/);

@@ -57,6 +57,9 @@ func TestRejectReleaseAssetOutsideRepositoryOrOversize(t *testing.T) {
 	for _, mutate := range []func(*release){
 		func(r *release) { r.Assets[0].URL = "https://evil.example/Cage.dmg" },
 		func(r *release) { r.Assets[0].URL = "https://github.com/Other/App/releases/download/v0.2.0/Cage.dmg" },
+		func(r *release) {
+			r.Assets[0].URL = "https://github.com/Lee-xeo/Claude-Cage/releases/download/v0.2.0/" + r.Assets[0].Name
+		},
 		func(r *release) { r.Assets[0].Size = maxArchive + 1 },
 		func(r *release) { r.Tag = "v../../malicious" },
 		func(r *release) { r.Draft = true },
@@ -69,8 +72,16 @@ func TestRejectReleaseAssetOutsideRepositoryOrOversize(t *testing.T) {
 		}
 	}
 }
-func TestRedirectPolicyRejectsCredentialsAndHostLookalikes(t *testing.T) {
-	for _, raw := range []string{"http://github.com/" + repository + "/releases/download/v1/a", "https://github.com.evil.example/a", "https://github.com@evil.example/a", "https://github.com:8443/" + repository + "/releases/download/v1/a", "https://evil.githubusercontent.com/a", "https://release-assets.githubusercontent.com.evil.example/a", "file:///tmp/Cage.app"} {
+func TestRedirectPolicyRejectsUntrustedUpdateSources(t *testing.T) {
+	for _, raw := range []string{
+		"https://api.github.com/repos/Lee-xeo/Claude-Cage/releases",
+		"https://github.com/Lee-xeo/Claude-Cage/releases/download/v0.2.0/Cage-0.2.0-macos-arm64.dmg",
+		"http://github.com/" + repository + "/releases/download/v1/a",
+		"https://github.com.evil.example/a", "https://github.com@evil.example/a",
+		"https://github.com:8443/" + repository + "/releases/download/v1/a",
+		"https://evil.githubusercontent.com/a", "https://release-assets.githubusercontent.com.evil.example/a",
+		"file:///tmp/Cage.app",
+	} {
 		u, _ := url.Parse(raw)
 		if allowedURL(u, true) {
 			t.Fatal("accepted", raw)
@@ -143,9 +154,7 @@ func TestChecksumListMustAgreeAndBelongToSameRelease(t *testing.T) {
 }
 func TestPrivateReleaseAndMissingProxyDoNotReportCurrent(t *testing.T) {
 	// Keep this failure test independent of the host's actual network settings.
-	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
-	t.Setenv("NO_PROXY", "")
-	t.Setenv("no_proxy", "")
+	setTestHTTPSProxy(t, "http://127.0.0.1:1")
 	if _, err := findRelease(context.Background(), responseClient(`{"message":"Not Found"}`, 404), "0.1.0"); err == nil || !strings.Contains(err.Error(), "HTTP 404") {
 		t.Fatal(err)
 	}

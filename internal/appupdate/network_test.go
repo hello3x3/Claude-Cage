@@ -17,6 +17,14 @@ import (
 	"github.com/sylvinus/agent-vm/internal/version"
 )
 
+func setTestHTTPSProxy(t *testing.T, proxy string) {
+	t.Helper()
+	t.Setenv("HTTPS_PROXY", proxy)
+	t.Setenv("https_proxy", proxy)
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+}
+
 func TestHostUpdateUsesProxyWithoutCageProfile(t *testing.T) {
 	var connects atomic.Int32
 	commit := strings.Repeat("a", 40)
@@ -24,10 +32,14 @@ func TestHostUpdateUsesProxyWithoutCageProfile(t *testing.T) {
 		if strings.Contains(r.UserAgent(), "Cage") {
 			t.Error("product identity in request")
 		}
-		if strings.HasSuffix(r.URL.Path, "/commits/main") {
+		switch r.URL.Path {
+		case "/repos/hello3x3/Claude-Cage/commits/rfc1918-tcp":
 			io.WriteString(w, `{"sha":"`+commit+`"}`)
-		} else {
+		case "/repos/hello3x3/Claude-Cage/releases":
 			io.WriteString(w, `[{"tag_name":"v0.2.0-rc.1","prerelease":true}]`)
+		default:
+			t.Errorf("unexpected update request: %s", r.URL)
+			http.NotFound(w, r)
 		}
 	}))
 	defer origin.Close()
@@ -56,9 +68,7 @@ func TestHostUpdateUsesProxyWithoutCageProfile(t *testing.T) {
 		io.Copy(downstream, upstream)
 	}))
 	defer proxy.Close()
-	t.Setenv("HTTPS_PROXY", proxy.URL)
-	t.Setenv("NO_PROXY", "")
-	t.Setenv("no_proxy", "")
+	setTestHTTPSProxy(t, proxy.URL)
 	client := updateClient(filepath.Join(t.TempDir(), "not-configured.json"))
 	defer client.CloseIdleConnections()
 	tr := client.Transport.(*updateTransport).host.(*http.Transport)
@@ -88,7 +98,7 @@ func TestUpdateTransportFallsBackOnlyOnConnectionFailure(t *testing.T) {
 		openManaged: func(ctx context.Context) (*http.Client, error) {
 			fallbacks.Add(1)
 			return aboutClient(t, func(r *http.Request) (int, any) {
-				if strings.HasSuffix(r.URL.Path, "/commits/main") {
+				if strings.HasSuffix(r.URL.Path, "/"+sourceCommitPath) {
 					return 200, map[string]string{"sha": strings.Repeat("b", 40)}
 				}
 				return 200, []release{{Tag: "v0.2.0"}}
@@ -171,7 +181,7 @@ func TestLiveAboutWithStoppedCageProxy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	got := CheckAbout(ctx, filepath.Join(t.TempDir(), "not-configured.json"))
-	if got.Source.Status == "failed" || !validCommit(got.Source.Commit) || got.Release.Status == "failed" || got.Release.Version == "" {
+	if got.Source.Status == "failed" || !validCommit(got.Source.Commit) || got.Release.Status == "failed" || (got.Release.Status != "missing" && got.Release.Version == "") {
 		t.Fatalf("host-only check: %+v", got)
 	}
 	t.Logf("Host-only update check succeeded with no Cage profile: source=%s release=%s prerelease=%t", got.Source.Status, got.Release.Version, got.Release.Prerelease)

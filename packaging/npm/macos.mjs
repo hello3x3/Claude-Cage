@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { releaseAssetURL } from '../../www/public/agent-bootstrap.mjs';
 import { compareVersions, parseVersion } from './version.mjs';
 
 const run = promisify(execFile);
@@ -113,7 +114,7 @@ export async function installRelease(plan, currentCLI) {
   const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'amd64' : '';
   const asset = `Cage-${version}-macos-${arch}.dmg`;
   if (currentCLI || !arch || plan.unsigned || plan.release !== 'v' + version || plan.platform !== 'darwin-' + arch ||
-      plan.asset !== asset || plan.url !== `https://github.com/Lee-xeo/Claude-Cage/releases/download/${plan.release}/${asset}` ||
+      plan.asset !== asset || plan.url !== releaseAssetURL(plan.release, asset) ||
       typeof plan.path !== 'string' || !isAbsolute(plan.path) || basename(plan.path) !== asset ||
       !/^[a-f0-9]{64}$/.test(plan.sha256)) throw new Error('Invalid official macOS release or existing installation.');
   const file = await lstat(plan.path);

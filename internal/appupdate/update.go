@@ -217,7 +217,7 @@ func allowedURL(u *url.URL, redirect bool) bool {
 		if path == u.Path {
 			return false
 		}
-		if path == "releases" || path == "commits/main" {
+		if path == "releases" || path == sourceCommitPath {
 			return true
 		}
 		if comparison, ok := strings.CutPrefix(path, "compare/"); ok {
