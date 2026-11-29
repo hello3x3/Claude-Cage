@@ -2,6 +2,7 @@ name: Publish fork release
 on:
   push:
     tags: ['v*']
+    branches: [rfc1918-tcp]
 
 permissions: {}
 concurrency:
@@ -10,7 +11,11 @@ concurrency:
 
 jobs:
   candidate:
-    if: github.repository == 'hello3x3/Claude-Cage' && !github.event.deleted
+    # A branch commit titled "Retry fork release vX.Y.Z" republishes the
+    # existing tag with corrected publishing tools and the original CI assets.
+    if: >-
+      github.repository == 'hello3x3/Claude-Cage' && !github.event.deleted &&
+      (github.ref_type == 'tag' || startsWith(github.event.head_commit.message, 'Retry fork release v'))
     runs-on: ubuntu-24.04
     timeout-minutes: 105
     permissions:
@@ -34,8 +39,14 @@ jobs:
           set -euo pipefail
           version=$(<VERSION)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
-          [[ "$GITHUB_REF_NAME" == "v$version" ]]
-          sha=$(git rev-parse HEAD)
+          tag="v$version"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" == "$tag" ]]
+            sha=$(git rev-parse HEAD)
+          else
+            [[ "$(git log -1 --format=%s)" == "Retry fork release $tag" ]]
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha)
+          fi
           comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...rfc1918-tcp?per_page=1" --jq .status)
           [[ "$comparison" == identical || "$comparison" == ahead ]]
           endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=rfc1918-tcp&event=push&head_sha=$sha&per_page=100"
@@ -60,6 +71,9 @@ jobs:
 
   publish:
     needs: candidate
+    concurrency:
+      group: fork-publish-${{ needs.candidate.outputs.version }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -69,10 +83,11 @@ jobs:
       CI_RUN_ID: ${{ needs.candidate.outputs.run_id }}
       SOURCE_SHA: ${{ needs.candidate.outputs.sha }}
       VERSION: ${{ needs.candidate.outputs.version }}
+      RELEASE_TAG: v${{ needs.candidate.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.candidate.outputs.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
