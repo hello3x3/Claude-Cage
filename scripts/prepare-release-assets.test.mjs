@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -34,6 +35,41 @@ async function platform(directory, assets) {
 
 const macAssets = () => ({ [names.mac]: 'mac package fixture', [names.macSource]: 'Mihomo source fixture' });
 const windowsAssets = () => ({ [names.windows]: 'Windows package fixture', [names.windowsSource]: 'Mihomo source fixture', [names.qemu]: 'complete QEMU source fixture' });
+const packagedSources = {
+  [`${dependencies.qemuSource.file}.gz`]: 'QEMU repository source fixture',
+  [`qemu-keycodemapdb-${dependencies.qemuKeycodemap.version}-source.tar.gz`]: 'keymap source fixture',
+  [`qemu-${dependencies.qemu.version}-cage-changes-source.tar.gz`]: 'Cage QEMU patch fixture',
+};
+
+test('stages four fork packages with the shared proxy-core source and complete QEMU sources', async t => {
+  const f = await fixture(t);
+  const source = { [readPin().source.file]: 'Mihomo source fixture' };
+  const linux = { [`Cage-${version}-linux-amd64.deb`]: 'Linux package fixture', ...source };
+  const windows = { [`Cage-${version}-windows-amd64-setup-unsigned.exe`]: 'Windows package fixture', ...source, ...packagedSources };
+  const files = { ...linux, ...windows };
+  await platform(join(f.root, 'linux'), linux);
+  for (const arch of ['arm64', 'amd64']) {
+    const name = `Cage-${version}-macos-${arch}-test.tar.gz`;
+    files[name] = `macOS ${arch} fixture`;
+    await platform(join(f.root, `macos-${arch}`), { [name]: files[name] });
+  }
+  const stage = () => spawnSync(process.execPath, ['stage-fork-release.mjs', f.root, f.output, version],
+    { cwd: new URL('.', import.meta.url), encoding: 'utf8' });
+  const fullSource = `qemu-${dependencies.qemu.version}-windows-full-source.tar.gz`;
+  await platform(f.windows, windows);
+  const missing = stage();
+  assert.equal(missing.status, 1, missing.stderr);
+  assert.ok(missing.stderr.includes(`Missing windows asset in SHA256SUMS: ${fullSource}`), missing.stderr);
+  await assert.rejects(lstat(f.output), { code: 'ENOENT' });
+
+  files[fullSource] = 'complete QEMU source fixture';
+  await platform(f.windows, { ...windows, [fullSource]: files[fullSource] });
+  const complete = stage();
+  assert.equal(complete.status, 0, complete.stderr);
+  const sums = await readFile(join(f.output, 'SHA256SUMS'), 'utf8');
+  assert.deepEqual(sums.trimEnd().split('\n').sort(),
+    Object.entries(files).map(([name, bytes]) => `${digest(bytes)}  ${name}`).sort());
+});
 
 test('includes Linux deb only with its verified corresponding source and merges common sources', async t => {
   const f = await fixture(t);
@@ -66,12 +102,6 @@ test('Intel Mac DMG shares the Apple Silicon Mihomo source', async t => {
 
 test('combines both platforms, deduplicates identical sources and keeps website checksum lookup valid', async t => {
   const f = await fixture(t);
-  const extraSource = `${dependencies.qemuSource.file}.gz`;
-  const packagedSources = {
-    [extraSource]: 'QEMU repository source fixture',
-    [`qemu-keycodemapdb-${dependencies.qemuKeycodemap.version}-source.tar.gz`]: 'keymap source fixture',
-    [`qemu-${dependencies.qemu.version}-cage-changes-source.tar.gz`]: 'Cage QEMU patch fixture',
-  };
   await platform(f.mac, macAssets());
   await platform(f.windows, { ...windowsAssets(), ...packagedSources });
   const result = await prepareReleaseAssets({ inputs: [f.mac, f.windows], output: f.output });
