@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 )
 
 var (
@@ -102,6 +102,13 @@ func (s *Server) browserClient() *browserClient {
 		}
 	}
 	return s.browserControl
+}
+
+func (s *Server) closeIdleBrowserConnections() {
+	s.mu.Lock()
+	client := s.browserControl
+	s.mu.Unlock()
+	client.closeIdle()
 }
 
 func (s *Server) guestAPI(ctx context.Context, token, method, path string, body []byte) ([]byte, error) {

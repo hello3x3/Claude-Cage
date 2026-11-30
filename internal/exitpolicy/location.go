@@ -10,11 +10,75 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	_ "time/tzdata"
+	"unicode"
+	"unicode/utf8"
 )
+
+type NetworkDetails struct {
+	ASN          uint32 `json:"asn,omitempty"`
+	Organization string `json:"organization,omitempty"`
+	ISP          string `json:"isp,omitempty"`
+	Source       string `json:"source,omitempty"`
+}
+
+type networkResponse struct {
+	ASN          json.RawMessage `json:"asn"`
+	AS           json.RawMessage `json:"as"`
+	Organization json.RawMessage `json:"organization"`
+	Org          json.RawMessage `json:"org"`
+	ISP          json.RawMessage `json:"isp"`
+}
+
+func networkName(values ...string) string {
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value != "" && value != "-" && value != "NOT SUPPORTED" &&
+			len(value) <= 200 && utf8.ValidString(value) && strings.IndexFunc(value, unicode.IsControl) == -1 {
+			return value
+		}
+	}
+	return ""
+}
+
+func asnValue(value string) uint32 {
+	value = strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(value)), "AS")
+	n, err := strconv.ParseUint(value, 10, 32)
+	if err == nil {
+		return uint32(n)
+	}
+	return 0
+}
+
+func decodeNetwork(root networkResponse, connection json.RawMessage) *NetworkDetails {
+	var nested networkResponse
+	_ = json.Unmarshal(connection, &nested)
+	var network NetworkDetails
+	for _, value := range []json.RawMessage{nested.ASN, root.ASN, nested.AS, root.AS} {
+		var name string
+		if json.Unmarshal(value, &name) != nil {
+			name = string(value)
+		}
+		if network.ASN = asnValue(name); network.ASN != 0 {
+			break
+		}
+	}
+	decodeName := func(value json.RawMessage) string {
+		var name string
+		_ = json.Unmarshal(value, &name)
+		return name
+	}
+	network.Organization = networkName(decodeName(nested.Org), decodeName(nested.Organization), decodeName(root.Org), decodeName(root.Organization))
+	network.ISP = networkName(decodeName(nested.ISP), decodeName(root.ISP))
+	if network == (NetworkDetails{}) {
+		return nil
+	}
+	return &network
+}
 
 // LookupOptions holds the user's explicit location-lookup choices. The zero
 // value is the default: only the five built-in providers are queried.
@@ -45,7 +109,7 @@ func LookupWithOptions(ctx context.Context, client *http.Client, address net.IP,
 		countryOnly      bool
 	}
 	providers := []provider{
-		{"ipwho.is", "https://ipwho.is/" + address.String() + "?fields=success,ip,country,country_code,region,region_code,city,timezone.id", true, false, false},
+		{"ipwho.is", "https://ipwho.is/" + address.String() + "?fields=success,ip,country,country_code,region,region_code,city,timezone.id,connection.asn,connection.org,connection.isp", true, false, false},
 		{"IP.SB", "https://api.ip.sb/geoip/" + address.String(), false, false, false},
 		{"ipwhois.app", "https://ipwhois.app/json/" + address.String(), true, false, false},
 		{"GeoJS", "https://get.geojs.io/v1/ip/geo/" + address.String() + ".json", false, false, false},
@@ -61,10 +125,14 @@ func LookupWithOptions(ctx context.Context, client *http.Client, address net.IP,
 		}
 		loc, err := queryLocation(ctx, client, provider.url, provider.requireSuccess, provider.countryFieldCode, address)
 		if err == nil {
+			if loc.Network != nil {
+				loc.Network.Source = provider.name
+			}
 			if provider.countryOnly {
 				// Region and city spellings differ between providers; a
 				// country-level fallback must not bind or fail finer rules.
 				loc.Region, loc.RegionCode, loc.City = "", "", ""
+				loc.Network = nil
 			}
 			return loc, nil
 		}
@@ -125,6 +193,7 @@ func queryLocation(ctx context.Context, client *http.Client, endpoint string, re
 		return Location{}, fmt.Errorf("HTTP %d", r.StatusCode)
 	}
 	var v struct {
+		networkResponse
 		Success     *bool           `json:"success"`
 		Error       *bool           `json:"error"`
 		Bogon       *bool           `json:"bogon"`
@@ -136,6 +205,7 @@ func queryLocation(ctx context.Context, client *http.Client, endpoint string, re
 		RegionCode  string          `json:"region_code"`
 		City        string          `json:"city"`
 		Timezone    json.RawMessage `json:"timezone"`
+		Connection  json.RawMessage `json:"connection"`
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, 128<<10)).Decode(&v) != nil ||
 		(v.Error != nil && *v.Error) ||
@@ -174,5 +244,9 @@ func queryLocation(ctx context.Context, client *http.Client, endpoint string, re
 	if countryName == "" {
 		countryName = v.Country
 	}
-	return Location{IP: address.String(), Country: countryName, CountryCode: country, Region: v.Region, RegionCode: v.RegionCode, City: v.City, Timezone: timezone, CheckedAt: time.Now()}, nil
+	return Location{
+		IP: address.String(), Country: countryName, CountryCode: country,
+		Region: v.Region, RegionCode: v.RegionCode, City: v.City, Timezone: timezone,
+		CheckedAt: time.Now(), Network: decodeNetwork(v.networkResponse, v.Connection),
+	}, nil
 }

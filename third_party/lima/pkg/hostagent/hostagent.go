@@ -855,6 +855,11 @@ func (a *HostAgent) watchGuestAgentEvents(ctx context.Context) {
 		return err
 	})
 
+	const (
+		minRetryBackoff = 2 * time.Second
+		maxRetryBackoff = 10 * time.Second
+	)
+	retryBackoff := minRetryBackoff
 	for {
 		client := a.getClient()
 		if client == nil || !isGuestAgentSocketAccessible(ctx, client) {
@@ -864,10 +869,14 @@ func (a *HostAgent) watchGuestAgentEvents(ctx context.Context) {
 		}
 		client, err := a.getOrCreateClient(ctx)
 		if err == nil {
+			started := time.Now()
 			if err := a.processGuestAgentEvents(ctx, client); err != nil {
 				if !errors.Is(err, context.Canceled) {
 					logrus.WithError(err).Warn("guest agent events closed unexpectedly")
 				}
+			}
+			if time.Since(started) >= 5*time.Second {
+				retryBackoff = minRetryBackoff
 			}
 		} else {
 			if !strings.Contains(err.Error(), context.Canceled.Error()) {
@@ -877,8 +886,9 @@ func (a *HostAgent) watchGuestAgentEvents(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(10 * time.Second):
+		case <-time.After(retryBackoff):
 		}
+		retryBackoff = min(retryBackoff*2, maxRetryBackoff)
 	}
 }
 

@@ -234,3 +234,53 @@ func TestPrepareUpdateWaitsForRetiringController(t *testing.T) {
 		t.Fatal("update accepted before the controller released its lock")
 	}
 }
+
+// A record left by an unclean exit must not reach the replacement controller
+// while it is still starting. Otherwise a caller polling the profile sends the
+// dead controller's token to the new listener, gets 401 and gives up.
+func TestControllerStartIgnoresStaleRecordOnFreedPort(t *testing.T) {
+	profile := t.TempDir()
+	port := 0
+	for p := controllerFirstPort; p < controllerFirstPort+controllerPortCount; p++ {
+		if listener, err := listenLoopback(p); err == nil {
+			listener.Close()
+			port = p
+			break
+		}
+	}
+	if port == 0 {
+		t.Skip("no preferred controller port is free")
+	}
+	stale := controlFile{Port: port, PID: os.Getpid(), Token: strings.Repeat("a", 64)}
+	if err := writePrivate(filepath.Join(profile, "control.json"), stale); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestServeShutdownHandoff$", "-test.timeout=30s")
+	cmd.Env = append(os.Environ(), "CAGE_TEST_SHUTDOWN_CONFIG="+filepath.Join(profile, "config.json"))
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		c, err := connectController(profile)
+		if err == nil {
+			defer c.close()
+			if c.record.Token == stale.Token {
+				t.Fatal("connected with the dead controller's record")
+			}
+			return
+		}
+		if !errors.Is(err, errControllerUnavailable) {
+			t.Fatalf("starting controller was treated as an unauthenticated owner: %v", err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("controller never became ready")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

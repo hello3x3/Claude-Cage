@@ -30,6 +30,7 @@ try {
  const ip=page.getByLabel('绑定的 IPv4 地址',{exact:true});
  assert.equal(await ip.inputValue(),policies.first.ip);
  const dns=page.getByLabel('加密 DNS',{exact:true});
+ await page.locator('summary').filter({hasText:'加密 DNS'}).click();
  await dns.fill('https://dns.google/dns-query');
  const select=async(id)=>{
   await chooseInline(page.getByRole('combobox',{name:'最终出口',exact:true}),id);

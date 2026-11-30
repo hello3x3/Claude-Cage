@@ -136,6 +136,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
     loading = useRef(false),
     latest = useRef(null),
     appliedFailure = useRef(null),
+    failedRefreshJob = useRef(""),
     rememberedRelaysRef = useRef(null),
     measuring = useRef(false),
     portDirty = useRef(false);
@@ -227,6 +228,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
     if (mutating.current) return false;
     mutating.current = true;
     appliedFailure.current = null;
+    failedRefreshJob.current = "";
     setError("");
     setNotice("");
     setPending(action);
@@ -246,6 +248,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
         if (current.settings_saved) {
           appliedFailure.current = { message: current.error };
         }
+        failedRefreshJob.current = current.recovery === "proxy-route-removed" ? current.id : "";
         throw new Error(current.error);
       }
       if (alive.current) {
@@ -266,7 +269,9 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
         const inChainIntent =
           preferredMode === "chain" ||
           (routeDraft ?? savedHopsFromProxy(updated)).length > 1;
-        if (action === "import" && initializing && importedSource) {
+        if (action === "refresh" && input.confirm_refresh && !updated.selected && !updated.network_open) {
+          setNotice(tr("节点列表已更新，Cage 网络已断开。请选择并应用新节点以恢复联网。"));
+        } else if (action === "import" && initializing && importedSource) {
           setTab("nodes");
           if (importedSource.skipped?.length) {
             setNotice(
@@ -317,6 +322,30 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
       mutating.current = false;
       if (alive.current) setPending("");
     }
+  };
+  // A refresh without a hop of the applied route keeps the old configuration
+  // unless the user accepts disconnecting; the retry clears the whole route.
+  const refreshSource = async (input) => {
+    if (await mutate("refresh", input)) return true;
+    const jobID = failedRefreshJob.current;
+    if (!jobID || !alive.current) return false;
+    if (
+      !(await onConfirm({
+        title: tr("断开网络并更新？"),
+        body: tr("当前出口或中转节点不在更新后的节点列表中。继续更新会断开 Cage 网络；更新完成后，请选择并应用新节点以恢复联网。取消则保留当前连接和配置。"),
+        confirm: tr("断开网络并更新"),
+        danger: true,
+      }))
+    )
+      return false;
+    if (!(await mutate("refresh", { id: input.id, confirm_refresh: jobID }))) return false;
+    if (alive.current) {
+      setTab("nodes");
+      setSearch("");
+      setSource(input.id);
+      setRegion("");
+    }
+    return true;
   };
   const applyRoute = async (nextHops) => {
     if (
@@ -440,7 +469,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
       // A local source is updated in place from new YAML; node IDs, the
       // selection and exit rules follow unchanged node names (#507).
       const id = form.id, content = form.content;
-      if (await mutate("edit", value)) await mutate("refresh", { id, content });
+      if (await mutate("edit", value)) await refreshSource({ id, content });
       return;
     }
     mutate(form.id ? "edit" : "import", value);
@@ -1956,7 +1985,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                     disabled={busy}
                     aria-label={tr("更新 {0}", (s.name))}
                     onClick={() =>
-                      mutate("refresh", {
+                      refreshSource({
                         id: s.id,
                         host_download: hostRefresh,
                       })

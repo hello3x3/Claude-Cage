@@ -60,7 +60,12 @@ internal static class Program
                 using var client = new NamedPipeClientStream(".", "Cage-" + key, PipeDirection.Out, PipeOptions.CurrentUserOnly);
                 client.Connect(3000); client.WriteByte(1);
             }
-            catch (IOException) { MessageBox.Show(InterfaceLanguage.Text("Cage 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage。"), "Cage"); }
+            // CurrentUserOnly rejects a pipe whose owner is the other elevation's
+            // default owner (the user or Administrators) with UnauthorizedAccessException.
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                MessageBox.Show(InterfaceLanguage.Text("Cage 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage。"), "Cage");
+            }
             catch (TimeoutException) { MessageBox.Show(InterfaceLanguage.Text("Cage 正在启动，请稍候。"), "Cage"); }
             return 0;
         }

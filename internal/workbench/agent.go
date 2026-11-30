@@ -13,9 +13,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"time"
 
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
-	"github.com/sylvinus/agent-vm/internal/remotehost"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
 )
 
 const AgentProtocol = 1
@@ -52,7 +53,7 @@ func AgentOperations() []AgentOperation {
 	post := func(name, description, path string, schema map[string]any) {
 		add(name, description, "POST", path, schema)
 	}
-	get("status", "Environment readiness, network checks and current job", "/api/status")
+	get("status", "Environment readiness, network checks and current job; while the account is locked returns only readiness and job progress with account_locked=true", "/api/status")
 	get("account.status", "Account presence and lock state; no credentials", "/api/account")
 	post("account.create", "Create an account only on an empty profile; user chooses the password. Returns a recovery_key once; deliver it privately to the user for secure storage", "/api/account/create", object(map[string]string{"username": "string", "password": "string", "confirm_password": "string", "avatar": "string"}))
 	post("account.unlock", "Unlock using a user-provided password via private input", "/api/account/unlock", object(map[string]string{"password": "string"}))
@@ -328,6 +329,93 @@ func (s *Server) agentRoutes(mux routeRegistrar) {
 		jsonReply(w, job)
 	})
 	mux.HandleFunc("POST /api/agent/settings", s.agentSettings)
+}
+
+type lockedAgentStatus struct {
+	AccountLocked bool           `json:"account_locked"`
+	Ready         bool           `json:"ready"`
+	Running       bool           `json:"vm_running"`
+	NetworkOpen   bool           `json:"network_open"`
+	NetworkPaused bool           `json:"network_paused"`
+	Job           lockedAgentJob `json:"job"`
+}
+
+// This view is also used inside locked status responses. Only these fields may
+// cross the account lock. In particular Job.Message can contain app titles or paths.
+type lockedAgentJob struct {
+	AccountLocked bool                 `json:"account_locked"`
+	ID            string               `json:"id"`
+	Kind          string               `json:"kind"`
+	Initiator     string               `json:"initiator,omitempty"`
+	Running       bool                 `json:"running"`
+	Message       string               `json:"message"`
+	Error         string               `json:"error,omitempty"`
+	Canceled      bool                 `json:"canceled,omitempty"`
+	CanceledBy    string               `json:"canceled_by,omitempty"`
+	SupersededBy  string               `json:"superseded_by,omitempty"`
+	SetupProgress *lockedSetupProgress `json:"setup_progress,omitempty"`
+}
+
+type lockedSetupProgress struct {
+	Phase    string `json:"phase"`
+	Received *int64 `json:"received,omitempty"`
+	Total    int64  `json:"total,omitempty"`
+}
+
+// lockedAgentRead lets an agent keep following its job and the environment's
+// readiness after the shared account was locked mid-job, for example when the
+// desktop window quit. Other requests, including the workbench's own polling,
+// keep receiving 423 so the window still shows its lock screen.
+func (s *Server) lockedAgentRead(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet || r.Header.Get(jobInitiatorHeader) != jobInitiatorAgent {
+		return false
+	}
+	if r.URL.Path == "/api/status" {
+		running := s.vmRunning()
+		job := lockedJob(s.jobs.snapshot())
+		s.mu.Lock()
+		view := lockedAgentStatus{AccountLocked: true, Ready: s.ready, Running: running, NetworkOpen: s.networkOpenLocked(time.Now()), NetworkPaused: s.networkPaused, Job: job}
+		s.mu.Unlock()
+		jsonReply(w, view)
+		return true
+	}
+	id, ok := strings.CutPrefix(r.URL.Path, "/api/agent/jobs/")
+	if !ok || id == "" || strings.Contains(id, "/") {
+		return false
+	}
+	job, found := s.jobs.find(id)
+	if !found {
+		http.Error(w, "Original job no longer available", http.StatusGone)
+		return true
+	}
+	jsonReply(w, lockedJob(job))
+	return true
+}
+
+func lockedJob(job Job) lockedAgentJob {
+	view := lockedAgentJob{
+		AccountLocked: true, ID: job.ID, Kind: job.Kind, Initiator: job.Initiator,
+		Running: job.Running, Canceled: job.Canceled, CanceledBy: job.CanceledBy,
+		SupersededBy: job.SupersededBy,
+	}
+	switch {
+	case job.Running:
+		view.Message = "进行中"
+	case job.Canceled:
+		view.Message = "已取消"
+	case job.Error != "":
+		view.Message = "操作失败"
+		view.Error = "解锁 Cage 后可查看失败原因"
+	case job.ID != "":
+		view.Message = "已完成"
+	}
+	if p := job.SetupProgress; p != nil {
+		switch p.Phase {
+		case "image", "packages", "tools", "services":
+			view.SetupProgress = &lockedSetupProgress{Phase: p.Phase, Received: p.Received, Total: p.Total}
+		}
+	}
+	return view
 }
 
 func agentRedact(data string) string {

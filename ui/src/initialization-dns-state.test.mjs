@@ -74,6 +74,7 @@ test("dnsEndpointStatusText formats every status and localizes cleanly across al
   const identity = (source, ...values) => formatMessage(source, ...values);
   assert.equal(dnsEndpointStatusText({ status: "ok", addresses: ["151.101.2.132"] }, identity), "可用 · 151.101.2.132");
   assert.equal(dnsEndpointStatusText({ status: "connection", detail: "tls" }, identity), "TLS 握手失败");
+  assert.equal(dnsEndpointStatusText({ status: "connection", detail: "interface" }, identity), "本机网卡无法连接节点");
   assert.equal(dnsEndpointStatusText({ status: "connection", detail: "timeout" }, identity), "连接超时");
   assert.equal(dnsEndpointStatusText({ status: "connection", detail: "connection" }, identity), "连接失败");
   assert.equal(dnsEndpointStatusText({ status: "response", detail: "REFUSED" }, identity), "返回错误 · REFUSED");
@@ -83,6 +84,7 @@ test("dnsEndpointStatusText formats every status and localizes cleanly across al
   const samples = [
     { status: "ok", addresses: ["151.101.2.132"] },
     { status: "connection", detail: "tls" },
+    { status: "connection", detail: "interface" },
     { status: "connection", detail: "timeout" },
     { status: "connection", detail: "connection" },
     { status: "response", detail: "HTTP 503" },

@@ -337,6 +337,12 @@ export function localizeBackendMessage(message, localize = translate) {
   if (direct !== trimmed) return direct;
 
   let m;
+  // A failure that carries a code is translated as a whole under that code;
+  // the code stays visible, as it names the failure in any language.
+  if ((m = trimmed.match(/（代码 ([a-z0-9]+(?:[.-][a-z0-9]+)*)）$/))) {
+    const coded = translateTemplate(localize, m[1]);
+    if (coded) return `${coded} (${m[1]})`;
+  }
   if ((m = trimmed.match(/^节点 ("(?:[^"\\]|\\.)*") 需要迁移：([\s\S]+)$/))) {
     return translateTemplate(localize, "节点 {0} 需要迁移：{1}", unquoteGo(m[1]), localizeBackendMessage(m[2], localize)) ?? trimmed;
   }

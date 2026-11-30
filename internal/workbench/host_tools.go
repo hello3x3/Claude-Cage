@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -9,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -17,10 +15,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
-	"github.com/sylvinus/agent-vm/internal/hostbridge"
-	"github.com/sylvinus/agent-vm/internal/paths"
-	"github.com/sylvinus/agent-vm/internal/version"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
+	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
 // hostToolsPort is where the environment reaches the tools, on its own
@@ -281,7 +279,7 @@ func (s *Server) startHostTools(serving bool) error {
 	}()
 	configure, finish := context.WithTimeout(ctx, 15*time.Second)
 	defer finish()
-	if err = s.writeHostToolsConfig(configure, token, "add"); err != nil {
+	if err = writeHostToolsConfig(configure, s.link(), token, "add"); err != nil {
 		tools.close()
 		return err
 	}
@@ -390,7 +388,7 @@ func (s *Server) syncHostToolsConfigNow(parent context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
-	if err = s.writeHostToolsConfig(ctx, token, "add"); err != nil {
+	if err = writeHostToolsConfig(ctx, s.link(), token, "add"); err != nil {
 		diagnostics.Log("warn", "host-tools", fmt.Sprintf("sync error=%v", err))
 	}
 }
@@ -408,7 +406,7 @@ func (s *Server) refreshHostToolsConfig(tools *hostTools) {
 	}
 	ctx, cancel := context.WithTimeout(s.lifetimeContext(), 15*time.Second)
 	defer cancel()
-	if err = s.writeHostToolsConfig(ctx, token, "add"); err != nil {
+	if err = writeHostToolsConfig(ctx, s.link(), token, "add"); err != nil {
 		diagnostics.Log("warn", "host-tools", fmt.Sprintf("refresh error=%v", err))
 	}
 }
@@ -425,7 +423,7 @@ func (s *Server) removeHostToolsConfig() {
 	}
 	ctx, cancel := context.WithTimeout(s.lifetimeContext(), 15*time.Second)
 	defer cancel()
-	if err := s.writeHostToolsConfig(ctx, "", "remove"); err != nil {
+	if err := writeHostToolsConfig(ctx, s.link(), "", "remove"); err != nil {
 		diagnostics.Log("warn", "host-tools", fmt.Sprintf("remove error=%v", err))
 		return
 	}
@@ -657,23 +655,17 @@ func hostToolsEntry(token string) map[string]any {
 
 // writeHostToolsConfig adds the entry to, or removes it from, each Claude
 // Code profile and the desktop app in the environment. The token travels on SSH stdin, never argv.
-func (s *Server) writeHostToolsConfig(ctx context.Context, token, action string) error {
+func writeHostToolsConfig(ctx context.Context, guest Guest, token, action string) error {
 	entry, err := json.Marshal(hostToolsEntry(token))
 	if err != nil {
 		return err
 	}
-	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", "exec python3 - computer "+action)
-	cmd.Stdin = strings.NewReader(hostToolsConfigInput(entry))
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err = cmd.Run(); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && stderr.Len() > 0 {
-			return fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
-		}
-		return err
+	// Repeated every minute for profiles created meanwhile.
+	_, stderr, err := guest.QuickInput(ctx, "exec python3 - computer "+action, []byte(hostToolsConfigInput(entry)), 64<<10)
+	if err != nil && strings.TrimSpace(stderr) != "" {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr))
 	}
-	return nil
+	return err
 }
 
 // hostToolsConfigInput is the script preceded by the values it reads back

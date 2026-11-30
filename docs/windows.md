@@ -36,7 +36,7 @@ v0.2.2 完整版安装成功后会将终端命令所在的 `resources` 目录加
 
 Windows 快捷键以 `Ctrl` 为主：`Ctrl+O` 打开项目、`Ctrl+T` 新建网页、`Ctrl+L` 定位地址栏、`Ctrl+W` 关闭标签，`Ctrl+Shift+Enter` 新建终端。终端使用 `Ctrl+Shift+C/V` 复制粘贴，`Ctrl+C` 中断命令。
 
-网页输入框短暂失焦时，工作台会尝试恢复同一标签和窗格的键盘输入。恢复期间的点击、按键、切换标签、打开设置或切换窗口会取消这次自动恢复，保留用户选择的焦点。如果网页仍不接收按键，可重新点击输入框；尚未确认的输入法组合文字会在失焦时取消。
+网页输入框短暂失焦时，工作台会尝试恢复同一标签和窗格的键盘输入。恢复期间的点击、按键、切换标签、打开设置或切换窗口会取消这次自动恢复，保留用户选择的焦点。如果网页仍不接收按键，可重新点击输入框；尚未确认的输入法组合文字会在失焦时取消。用 Alt+Tab 等方式切到其他窗口再回到 Cage 时，Cage 浏览器等远程画面里的输入框继续接收键盘和输入法输入，无需重新点击；切走前仍按住的按键（如 Alt）会在客机中松开。
 
 窗口仅保留系统标题栏，工作台直接占据下方区域。文件、项目和设置操作使用工作台入口与快捷键；检查应用更新和版本信息可从托盘图标的右键菜单打开。窗口首次打开时按当前屏幕的可用区域居中，并适配 Windows 显示缩放。手动调整后的窗口尺寸和最大化状态会保存；换屏或降低分辨率时，窗口保持在当前屏幕内。后台启动与版本检测不显示命令行窗口。
 
@@ -65,6 +65,7 @@ Windows Hypervisor Platform 已启用时，QEMU 仍可能因嵌套虚拟化初�
 Cage 支持含中文的安装目录。启动时优先读取随附 QEMU 的 UEFI 固件，无需在用户目录另存副本。在默认虚拟 CPU 配置下，Cage 会向 Windows 虚拟机监控程序平台查询可用指令；Claude Code 需要虚拟 CPU 提供 SSE4.2。自行指定了虚拟 CPU 型号的环境仍沿用该设置。
 
 - 提示虚拟化不可用：检查 BIOS/UEFI 的虚拟化开关及 Windows 虚拟机监控程序平台，重启后再试。远程或嵌套虚拟机还需要外层宿主允许嵌套虚拟化。
+- 功能已启用但提示虚拟机监控程序没有运行：Cage 会读取 Windows 为本次启动记录的 `hypervisorlaunchtype`。显示为 Off 时，启动项禁止了虚拟机监控程序，启用 Windows 功能不会改变这一设置；显示“未能检查”时，可在管理员终端运行只读命令 `bcdedit /enum`，查看当前启动项中的 `hypervisorlaunchtype`。值为 Off 时由管理员运行 `bcdedit /set hypervisorlaunchtype auto`，重启电脑后再在 Cage 中重新检测；修改只在下次启动后生效，重启前检测结果不会变化。Cage 不会修改启动设置。
 - 提示缺少 WebView2：重新运行完整安装程序。不要从第三方站点下载同名 DLL。
 - 提示 Windows 应用程序控制或签名校验阻止了 QEMU：检查 Windows 安全中心和 CodeIntegrity/Operational 事件。使用带可信签名的完整发布包，保留原来的环境存储位置和虚拟磁盘。
 - 工作台能打开，环境不能联网：检查 Cage 内是否已选择节点及网络检查结果。Windows 浏览器能联网不表示 Cage 节点已配置。
@@ -106,6 +107,7 @@ pacman -S --needed make patch diffutils git tar gzip findutils curl \
   mingw-w64-ucrt-x86_64-{gcc,glib2,pixman,libslirp,dtc,ninja,python,pkgconf}
 ```
 
+仓库中的 Lima 模板包含 Git 符号链接。Windows 上的 Git 未启用 `core.symlinks`，或当前账户不能创建符号链接时，这些条目会检出为只含目标路径的文本文件，例如 `third_party/lima/pkg/cidata/cloud-config.yaml` 只有一行 `cidata.TEMPLATE.d/user-data`。构建开始时会逐项核对，条目未还原时在编译 QEMU 之前停止。可以启用 Windows 开发者模式后用 `git clone -c core.symlinks=true` 重新克隆；受管电脑无法启用时，在仓库根目录运行 `.\scripts\link-windows.ps1`，脚本以普通用户权限用硬链接还原这些条目，目录条目使用目录联接。还原后 `git status` 会把这些文件列为已修改。拉取或切换分支时若 Git 提示它们有本地修改，先运行 `.\scripts\link-windows.ps1 -Undo`，完成后再运行一次 `.\scripts\link-windows.ps1`。链接目标更新后硬链接不会跟随，构建检查会提示重新运行脚本。还原和撤销时，若普通文件含有本地编辑或旧模板内容，脚本会先在 Git 目录的 `cage-link-backups` 下保留副本，并打印备份路径。已有符号链接或目录联接指向其他位置时，脚本会停下并显示路径；手动移开该链接后可再运行同一命令。
 回到普通用户的 PowerShell 7，从仓库根目录构建。按实际安装位置设置 `CAGE_MSYS2_ROOT`。
 
 ```powershell

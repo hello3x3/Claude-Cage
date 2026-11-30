@@ -228,6 +228,7 @@ export function InitializationDNS({
         {result && (
           <div className="initialization-dns-results" role="status">
             <p className="field-help">{tr("经所选节点解析 {0}", result.target)}</p>
+            {result.node_failure && <p className="initialization-notice" role="alert"><SafetyMessage message={result.node_failure} /></p>}
             <ul>
               {(result.endpoints || []).map((endpoint, idx) => (
                 <li key={`${endpoint.host}-${endpoint.role}-${idx}`} data-status={endpoint.status}>

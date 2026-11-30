@@ -40,6 +40,7 @@ export function dnsEndpointStatusText(endpoint, tr) {
   }
   if (endpoint.status === "connection") {
     if (endpoint.detail === "tls") return tr("TLS 握手失败");
+    if (endpoint.detail === "interface") return tr("本机网卡无法连接节点");
     if (endpoint.detail === "timeout") return tr("连接超时");
     return tr("连接失败");
   }

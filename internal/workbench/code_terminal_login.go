@@ -48,6 +48,10 @@ func (s *Server) startCodeLogin(input terminalRequest, expectedID string) (*term
 		case <-login.done:
 		}
 		if !login.replaceable() {
+			// Dismissing the tab ends its PTY without starting a replacement.
+			if !existingProfile {
+				s.discardUnusedClaudeProfile(ctx, draft.GuestID)
+			}
 			return
 		}
 		login.mu.Lock()
@@ -61,6 +65,9 @@ func (s *Server) startCodeLogin(input terminalRequest, expectedID string) (*term
 		check, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
 		selected, err := s.verifiedCodeAccount(check, draft.GuestID, expectedID)
+		if selected.ID == "" && !existingProfile {
+			s.discardUnusedClaudeProfile(ctx, draft.GuestID)
+		}
 		if err == nil && selected.ID == "" {
 			err = errors.New("未完成 Claude 登录")
 		}

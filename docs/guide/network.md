@@ -3,7 +3,7 @@ title: 网络与代理
 description: 导入节点与订阅、配置多次中转，理解联网检查、时区和出口变化规则。
 group: 开始使用
 order: 2
-keywords: Clash Mihomo YAML VLESS REALITY ML-KEM SOCKS5 SSH 私钥 住宅 IP DNS DoH 暂停 断网 代理链 订阅
+keywords: Clash Mihomo YAML VLESS REALITY ML-KEM SOCKS5 SSH 私钥 住宅 IP DNS DoH 暂停 断网 代理链 订阅 VPN 加速器
 ---
 <figure class="guide-shot">
   <a href="../../www/public/docs/screenshots/proxy-subscription.jpg" target="_blank" rel="noopener" aria-label="查看原图：添加订阅链接与首次主机下载选项"><img src="../../www/public/docs/screenshots/proxy-subscription.jpg" alt="添加订阅链接与首次主机下载选项" width="2560" height="1764" loading="lazy" decoding="async" /></a>
@@ -12,7 +12,7 @@ keywords: Clash Mihomo YAML VLESS REALITY ML-KEM SOCKS5 SSH 私钥 住宅 IP DNS
 
 ## 从本机代理软件导入
 
-首次安装的代理页，以及本机“设置 → 网络与代理”，会自动查找当前用户配置目录里的 Clash Verge Rev、Clash Neo、Clash Party（原 Mihomo Party）、Clash Nyanpasu、Clash Verge、Clash/ClashX、Mihomo、FlClash、SS/SSR 配置，以及 macOS 上的 ClashX Meta（`~/.config/clash.meta`）与 Surge 配置。找到后会显示软件名称、配置名称和可导入节点数。点击“导入此配置”，再在下方选出口、点击“应用代理”。无需启动原软件，也无需填写它的本地端口。
+首次安装的代理页，以及本机“设置 → 网络与代理”，会自动查找当前用户配置目录里的 Clash Verge Rev、Clash Neo、Clash Party（原 Mihomo Party）、Clash Nyanpasu、Clash Verge、Clash/ClashX、Mihomo、FlClash、SS/SSR 配置，Windows 上的 Clash Mi（`%APPDATA%\clashmi\clashmi`），以及 macOS 上的 ClashX Meta（`~/.config/clash.meta`）与 Surge 配置。找到后会显示软件名称、配置名称和可导入节点数。点击“导入此配置”，再在下方选出口、点击“应用代理”。无需启动原软件，也无需填写它的本地端口。
 
 Clash/ClashX 的自动查找只覆盖传统配置目录（`~/.config/clash`）。macOS 上从 App Store 安装的 Clash（应用标识 `com.hako.network`，在访达中同样显示为 Clash）不在查找范围内：请在它的“配置库”中打开要使用的配置，用“导出…”保存为 YAML，再在 Cage 中通过“添加来源 → 节点配置”选择这个文件。若导出的文件只引用远程 provider、不含具体节点，请改用包含节点的配置，例如服务商提供的订阅。导出方法见 [Clash Mac 使用指南](https://clash.md/zh/guide/macos#%E7%AE%A1%E7%90%86-profile)。
 
@@ -63,7 +63,7 @@ Shadowrocket 导出的 VLESS 与 VMess 链接以 `remarks` 作为节点名称，
 
 VMess、VLESS 和 Trojan 的 WebSocket 节点可以导入旧字段 `ws-path`、`ws-headers`。节点须明确设置 `network: ws`，Cage 会将路径和请求头转换为 `ws-opts.path`、`ws-opts.headers`，已保存的旧节点在应用代理时也会转换。新旧字段可同时存在，路径须一致，请求头按名称合并并忽略名称的字母大小写。相同请求头的值冲突、字段写法重复或旧字段用于其他传输方式时，来源会显示具体原因，需要修改该节点后重新导入。
 
-Hysteria2 节点可使用 `mport` 指定端口跳跃范围、`pinSHA256` 指定证书指纹，导入时会转换为核心支持的字段并保留功能。若节点使用不支持的协议、引用本机文件或网卡、管理字段重复、别名参数冲突或代理链不可用，会跳过该节点，并在来源下显示导入数量、跳过数量和原因。点击「查看原因」可展开具体节点；依赖失败节点的代理链也会跳过。若所有节点均被跳过，导入失败；更新影响当前出口或中转节点时保留原配置，请先应用其他节点再更新。其余节点还须整体通过核心配置校验，校验失败时原配置保持不变，可在设置的「日志与诊断」中导出诊断包查看校验记录。
+Hysteria2 节点可使用 `mport` 指定端口跳跃范围、`pinSHA256` 指定证书指纹，导入时会转换为核心支持的字段并保留功能。若节点使用不支持的协议、引用本机文件或网卡、管理字段重复、别名参数冲突或代理链不可用，会跳过该节点，并在来源下显示导入数量、跳过数量和原因。点击「查看原因」可展开具体节点；依赖失败节点的代理链也会跳过。若所有节点均被跳过，导入失败；手动更新影响当前出口或中转节点时，Cage 会询问是否断开网络并更新：取消则保留当前连接和配置；确认后保存新的节点列表、清除整条当前代理链并断开 Cage 网络，再选择并应用新节点即可恢复联网。定时自动更新遇到这种情况时仍保留原配置。其余节点还须整体通过核心配置校验，校验失败时原配置保持不变，可在设置的「日志与诊断」中导出诊断包查看校验记录。
 
 手动添加 SSH 节点时，可在“服务器公钥”中填写可信公钥，每行一条；留空时不校验服务器身份。
 
@@ -113,6 +113,24 @@ proxies:
     port: 1080
 ```
 
+## 只有 VPN 或加速器客户端时
+
+有些加速器或 VPN 客户端只在系统中建立隧道，例如 macOS 上通过 Network Extension 连接的客户端。它们不提供节点导出，全局模式下也可能不在本机开放 HTTP/SOCKS 端口。Cage 的内置核心经物理网卡连接节点，不会把系统 VPN 隧道当作出口，所以开着这类客户端不会改变 Cage 的出口。
+
+这类客户端里看到的信息不能直接填进 Cage：
+
+| 看到的信息 | 不能作为节点的原因 |
+| --- | --- |
+| 客户端中的线路名称，例如“AI 专区” | 只是客户端内部的名称，不含服务器地址、端口和认证参数 |
+| 网站上显示的出口 IP | 是流量离开服务商网络时的地址，通常不接受代理连接 |
+| 客户端文档中的本机端口，例如 `127.0.0.1:端口` | 只在对应模式开启时监听，流量仍交给原客户端，Cage 无法确认最终出口，这类本机节点会被停用 |
+
+先确认能否拿到下面任意一种材料：
+
+- 服务商用户中心或客户端导出的 Clash/Mihomo 订阅、YAML 或节点分享链接：用“添加来源”的订阅链接或节点配置导入。
+- 服务商提供的远程 HTTP 或 SOCKS5 服务器、端口和认证信息：用“手动节点”填写。
+
+只有系统 VPN 和出口 IP 时，Cage 目前无法复用这条线路。请向服务商索取上述材料，或改用提供标准节点的服务。
 ## 通过中转连接住宅出口
 
 如果住宅节点无法直接连接，在“节点”页切换到“链式代理”。按连接顺序选择中转，将住宅节点设为“最终出口”；需要多次中转时点“添加中转”。节点可以来自不同来源。
@@ -223,6 +241,33 @@ Windows 主机只选择带可用 IPv4 和默认路由的硬件网卡；VPN、TUN
 
 代理页“诊断”可检查核心状态、重启 Cage 核心或选择独立监听端口。端口占用时选择未占用端口即可，修改后按提示重启环境。具体症状见[故障排查](troubleshooting.md#节点已应用但无法联网)。
 
+### 节点连不上时提示里的代码
+
+内置核心连不上节点时，检查提示会说明停在哪一步，并以“（代码 …）”结尾。提交问题时附上这个代码即可，不需要附节点地址。
+
+| 代码 | 停在哪一步 | 先看什么 |
+|---|---|---|
+| `node.bind.interface-missing` | 核心绑定的本机网卡已不存在，连接没有离开本机 | 确认本机网络已连接；Cage 发现网卡变化后会自动重新绑定。 |
+| `node.bind.address-unavailable` | 系统拒绝从绑定的网卡发出连接（Windows 上为 Winsock 错误 10049） | 该网卡是否有 IPv4 地址；本机其他代理软件的 TUN、虚拟网卡或过滤驱动是否接管了它；节点域名是否被本机 hosts 或 DNS 解析为 `0.0.0.0`。更换加密 DNS 端点没有帮助。 |
+| `node.bind.refused` | 系统不允许核心使用网卡 | 安全软件或防火墙是否拦截了 Cage 的代理核心。 |
+| `node.resolve.not-found` | 节点域名没有解析到地址 | 域名是否仍有效，先更新订阅；服务商指定了解析用的 DNS 时填写节点 DNS。 |
+| `node.resolve.unavailable` | 解析节点域名的 DNS 都没有应答 | 本机能否访问“节点域名解析”里的 DoH 地址。 |
+| `node.connect.refused` | 节点端口没有开放 | 节点地址和端口，节点是否已下线。 |
+| `node.connect.timeout` | 节点端口没有应答 | 本机到节点的网络，节点是否已下线。 |
+| `node.connect.unreachable` | 本机没有到节点的路由 | 本机网络；内网或 Tailscale 节点对应的网络是否接通。 |
+| `node.connect.reset` | 连接被对方或途中的设备中断 | 稍后重试或切换节点。 |
+| `node.handshake.reality` | REALITY 认证未通过 | 见下文“VLESS REALITY 握手失败”。 |
+| `node.handshake.ech` | 节点的 ECH 配置不可用或被服务端拒绝 | 向服务商获取有效的 `ech-opts.config`，或关闭该节点的 `ech-opts`。导入时已跳过显式配置中没有任何可用条目（如 `public_name` 为空）的节点。 |
+| `node.handshake.certificate` | 节点证书没有通过验证 | `servername`、自签证书的 `skip-cert-verify`、REALITY 的 `public-key`。 |
+| `node.handshake.not-tls` | 节点端口没有按 TLS 应答 | 端口、协议和 `tls` 设置是否与服务端一致。 |
+| `node.handshake.rejected` | 节点拒绝了认证 | 密码、UUID 或用户名；订阅是否到期。 |
+| `node.handshake.timeout` | 握手发出后没有应答 | Hysteria2、TUIC 需要 UDP 可达；TLS 或 gRPC 节点见下文“TLS 节点无 client-fingerprint 时握手超时”。 |
+| `node.handshake.closed` | 节点在握手完成前关闭了连接 | 协议、传输方式（ws 或 gRPC 的路径）、密码或 UUID；代理链中则可能是中转到不了这个节点。 |
+| `node.handshake.tls` | 与节点的 TLS 握手失败 | `servername`、`alpn`、`client-fingerprint`。 |
+| `node.forward.closed` | 节点接受了连接，却没有转发数据 | 密码、UUID、加密方式或传输设置是否与服务端一致；订阅是否到期；节点出口是否提供 IPv4。 |
+
+使用代理链时，提示还会说明是中转节点还是最终出口节点。除最后一项外，这些判断来自内置核心自己的日志。节点接受连接后不转发数据时核心不会记录，最后一项是由“核心没有记录连接失败、请求却都被关闭”推断的；其余情况仍按出口检测的结果提示，不带代码。
+
 ### VLESS REALITY 握手失败
 
 从 V2rayN 等客户端迁入 VLESS + TCP + REALITY 节点后，可能出现配置校验通过、真实 HTTPS 请求失败，核心日志报 `REALITY authentication failed` 的情况。先逐项对照原客户端与服务端参数，包括服务器、端口、UUID、传输方式、SNI、客户端指纹、flow、公钥和 short-id；配置语法正确仍可能存在握手兼容问题。
@@ -251,6 +296,10 @@ client-fingerprint: safari
 ```
 
 若 `safari` 仍不适用，可改试 `firefox`（部分链路下 `chrome` 与 `random` 仍可能触发相同的大 ClientHello 丢包问题）。保存修改后在代理页刷新或重新导入该来源并重新应用节点，再重新运行出口探测与完整网络检查，确认出口 IP 与全部关键检查均通过。请仅按需为受影响节点添加，不要批量改写所有节点，也不要通过关闭证书校验、放宽出口规则或启用直连回退绕过。
+
+### 节点出口只能访问 IPv6 地址
+
+出口检测只接受公网 IPv4 地址。节点出口无法访问 IPv4 目的地址时（例如只提供 IPv6 出口的 SOCKS5 代理），各检测服务可能在 TLS 握手阶段以 EOF 中断，出口检查报“TLS 握手失败”，部分代理则表现为连接超时；额外的连通性检查也未通过时报“代理节点无法连通”。这种情况下开启 ClientHello 分段或修改 `client-fingerprint` 都不会有帮助。节点测速成功、主机经该代理访问 IPv6 检测站成功，都不能说明出口支持 IPv4。请先向代理服务商确认节点提供公网 IPv4 出口，或更换节点；Cage 不会用 IPv6 出口地址代替这项检查，也不会因此放宽出口规则。
 
 ## 通过 Tailscale 私网使用 SSH
 

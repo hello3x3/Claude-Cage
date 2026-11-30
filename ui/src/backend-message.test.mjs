@@ -85,3 +85,13 @@ test("Russian ErrLocalProxyNode and daily refresh interval match issue #749 expe
   assert.match(ruErr, /\p{Script=Cyrillic}/u);
   assert.doesNotMatch(ruErr, /\p{Script=Han}/u);
 });
+
+test("a coded failure is translated under its code and keeps the code", () => {
+  const message = "连接代理节点失败：所选代理节点拒绝了连接，它的端口没有开放。请核对该节点的服务器地址和端口。外网保持关闭。（代码 node.connect.refused）";
+  const catalog = { "node.connect.refused": "The selected node refused the connection." };
+  const localize = (source, ...values) => formatMessage(Object.hasOwn(catalog, source) ? catalog[source] : source, ...values);
+  assert.equal(localizeBackendMessage(message, localize), "The selected node refused the connection. (node.connect.refused)");
+  // Without a translation for the code, the message stays as the backend wrote it.
+  assert.equal(localizeBackendMessage(message, formatMessage), message);
+  assert.equal(localizeBackendMessage(message.replace("node.connect.refused", "node.connect.timeout"), localize), message.replace("node.connect.refused", "node.connect.timeout"));
+});

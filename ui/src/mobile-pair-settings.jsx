@@ -257,6 +257,9 @@ export function MobilePairSettings({ relay, savedRelay, onChange, onConfirm }) {
             <p className="field-help">
               {tr("通过中继连接手机与电脑，可使用官方或自建服务。")}
             </p>
+            <p className="field-help">
+              {tr("生成配对码时，电脑会经本机网络连接所选中继；中继能看到连接地址、时间和流量大小，电脑与手机之间的内容经过加密。")}
+            </p>
           </div>
           <div
             className="remote-relay-options"

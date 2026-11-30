@@ -615,7 +615,11 @@ func main() {
 			os.Exit(2)
 		}
 		if err := dial(os.Args[2], os.Args[3]); err != nil {
-			fmt.Fprintln(os.Stderr, "Tailscale 连接失败，请检查私网连接与目标 SSH 服务")
+			if errors.Is(err, errNodeNotRunning) {
+				fmt.Fprintln(os.Stderr, "Tailscale 尚未启动，请启动后重试")
+			} else {
+				fmt.Fprintln(os.Stderr, "Tailscale 连接失败，请检查私网连接与目标 SSH 服务")
+			}
 			os.Exit(1)
 		}
 		return

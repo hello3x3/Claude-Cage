@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { isRemoteClient } from "./client-context.mjs";
 import { InlineSelect } from "./inline-select";
 import { SafetyMessage } from "./safety-message";
 import { activeInterfaceLanguage, translate, useTranslation } from "./interface-language.mjs";
@@ -28,6 +29,8 @@ function formatBytes(bytes) {
 
 export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
   const tr = useTranslation();
+  const [hostnameDraft, setHostnameDraft] = useState(null);
+  const [hostnameJobId, setHostnameJobId] = useState(null);
   const [info, setInfo] = useState(null);
   const [loading, setLoading] = useState(false);
   const [working, setWorking] = useState(false);
@@ -61,16 +64,25 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
     }
   }, []);
 
+  const hostnameJob = status.job?.kind === "guest-hostname" ? status.job : null;
   useEffect(() => {
     const running = Boolean(status.job?.running);
-    if (wasJobRunning.current && !running) {
-      load();
+    const hostnameFinished = hostnameJobId && hostnameJob?.id === hostnameJobId && !running;
+    if (hostnameFinished) {
+      setHostnameJobId(null);
+      if (!hostnameJob.error && !hostnameJob.canceled) setHostnameDraft(null);
     }
+    if (hostnameFinished || (wasJobRunning.current && !running)) load();
     wasJobRunning.current = running;
-  }, [status.job?.running, load]);
+  }, [status.job?.running, hostnameJob, hostnameJobId, load]);
 
   const storageRecovery = Boolean(status.storage_recovery?.required);
-  const busy = loading || working || generating || Boolean(status.job?.running);
+  const busy = loading || working || generating || Boolean(status.job?.running) || Boolean(hostnameJobId);
+  const canRenameHostname = info?.can_rename_hostname && status.ready && !isRemoteClient();
+  const hostnameRecovery = info?.hostname_recovery_required && !isRemoteClient();
+  const currentHostname = info?.current?.hostname || "";
+  const validHostname = /^[A-Za-z](?:[A-Za-z0-9-]{0,13}[A-Za-z0-9])?$/.test(hostnameDraft ?? "");
+  const sameHostname = hostnameDraft?.toLowerCase() === currentHostname.toLowerCase();
   const quickDisabled = busy || storageRecovery || !info?.ready;
   const targets = info?.targets || [];
   const uncheckedIdentity = mode === "quick" && targets.some((t) => t.affects_identity && !selectedItems.includes(t.id));
@@ -84,6 +96,22 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
   useEffect(() => {
     load();
   }, [storageRecovery, load]);
+
+  async function saveHostname(recover = false) {
+    setWorking(true);
+    setError("");
+    setNotice("");
+    try {
+      const job = await api("/environment/device-reset/hostname", recover
+        ? { recover: true }
+        : { hostname: hostnameDraft, expected_hostname: currentHostname });
+      setHostnameJobId(job.id);
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setWorking(false);
+    }
+  }
 
   function updateCustomField(key, next) {
     setCustomProfile((prev) => {
@@ -250,7 +278,17 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
       {info?.supported && (
         <>
           <div className="device-reset-current" aria-label={tr("当前客机身份摘要")}>
-            <div><span>{tr("主机名")}</span><strong>{info.current?.hostname || "—"}</strong></div>
+            <div>
+              <span>{tr("主机名")}</span>
+              <div className="device-reset-hostname-value">
+                <strong>{currentHostname || "—"}</strong>
+                {canRenameHostname && hostnameDraft === null && (
+                  <button type="button" disabled={busy} onClick={() => setHostnameDraft(currentHostname)}>
+                    {tr("修改主机名")}
+                  </button>
+                )}
+              </div>
+            </div>
             <div><span>{tr("网卡 MAC")}</span><strong>{info.current?.mac_suffix || "—"}</strong></div>
             <div><span>{tr("机器 UUID")}</span><strong>{info.current?.uuid_prefix ? `${info.current.uuid_prefix}…` : "—"}</strong></div>
             <div><span>{tr("系统 machine-id")}</span><strong>{info.current?.machine_id_prefix ? `${info.current.machine_id_prefix}…` : "—"}</strong></div>
@@ -258,6 +296,46 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
             <div><span>{tr("音频与显示")}</span><strong>{[info.current?.audio_description, info.current?.display_size].filter(Boolean).join(" · ") || "—"}</strong></div>
           </div>
           {runtimeLabel && <p className="field-help">{runtimeLabel}</p>}
+          {canRenameHostname && hostnameDraft !== null && (
+            <section className="device-reset-hostname" aria-label={tr("修改主机名")}>
+              <label>
+                {tr("主机名")}
+                <input
+                  value={hostnameDraft}
+                  disabled={busy}
+                  onChange={(event) => setHostnameDraft(event.target.value)}
+                  aria-invalid={!validHostname || sameHostname}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                />
+              </label>
+              {!validHostname && (
+                <p className="device-reset-warning" role="status">
+                  {tr("请输入 1–15 个字符，以字母开头，可包含字母、数字和连字符，末尾须为字母或数字。")}
+                </p>
+              )}
+              <p>{tr("保存会重启 Cage 环境并中断运行中的终端和任务。项目文件和浏览器资料会保留。")}</p>
+              <div className="device-reset-archive-actions">
+                <button type="button" disabled={busy} onClick={() => setHostnameDraft(null)}>{tr("取消")}</button>
+                <button type="button" className="primary" disabled={busy || !validHostname || sameHostname} onClick={() => saveHostname()}>
+                  {tr("保存并重启")}
+                </button>
+              </div>
+            </section>
+          )}
+          {hostnameRecovery && (
+            <button type="button" disabled={busy} onClick={() => saveHostname(true)}>
+              {tr("恢复上次主机名修改")}
+            </button>
+          )}
+          {hostnameJob?.running && <p role="status">{tr(hostnameJob.message)}</p>}
+          {hostnameJob?.error && (
+            <p className="device-reset-warning" role="alert"><SafetyMessage message={hostnameJob.error} /></p>
+          )}
+          {hostnameJob && !hostnameJob.running && !hostnameJob.error && !hostnameJob.canceled && !busy && !hostnameRecovery && (
+            <p role="status">{tr("当前主机名为 {0}。", currentHostname)}</p>
+          )}
 
           <div className="device-reset-modes" role="radiogroup" aria-label={tr("选择换机方式")}>
             <label className={`device-reset-mode${mode === "quick" ? " selected" : ""}`}>

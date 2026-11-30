@@ -13,12 +13,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/cage"
-	"github.com/sylvinus/agent-vm/internal/exitpolicy"
-	"github.com/sylvinus/agent-vm/internal/host"
-	"github.com/sylvinus/agent-vm/internal/mobilelink"
-	"github.com/sylvinus/agent-vm/internal/mounts"
-	"github.com/sylvinus/agent-vm/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
+	"github.com/Lee-xeo/Claude-Cage/internal/mounts"
+	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 )
 
 type Preferences struct {
@@ -168,16 +168,18 @@ type Settings struct {
 	ExitPolicy        cage.ExitPolicy `json:"exit_policy"`
 }
 type Location struct {
-	IP                       string    `json:"ip"`
-	Country                  string    `json:"country"`
-	CountryCode              string    `json:"country_code"`
-	Region                   string    `json:"region"`
-	RegionCode               string    `json:"region_code,omitempty"`
-	SuggestedLocale          string    `json:"suggested_locale,omitempty"`
-	SuggestedBrowserLanguage string    `json:"suggested_browser_language,omitempty"`
-	City                     string    `json:"city"`
-	Timezone                 string    `json:"timezone"`
-	CheckedAt                time.Time `json:"checked_at"`
+	IP                       string                       `json:"ip"`
+	Country                  string                       `json:"country"`
+	CountryCode              string                       `json:"country_code"`
+	Region                   string                       `json:"region"`
+	RegionCode               string                       `json:"region_code,omitempty"`
+	SuggestedLocale          string                       `json:"suggested_locale,omitempty"`
+	SuggestedBrowserLanguage string                       `json:"suggested_browser_language,omitempty"`
+	City                     string                       `json:"city"`
+	Timezone                 string                       `json:"timezone"`
+	CheckedAt                time.Time                    `json:"checked_at"`
+	Network                  *exitpolicy.NetworkDetails   `json:"network,omitempty"`
+	IPClassification         *exitpolicy.IPClassification `json:"ip_classification,omitempty"`
 }
 type savedProfile struct {
 	Config      cage.Config `json:"config"`

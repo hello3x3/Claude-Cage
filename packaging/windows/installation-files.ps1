@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('prepare', 'move', 'restore', 'cleanup', 'complete', 'abandon', 'uninstall', 'detach', 'attach')][string]$Operation,
+    [Parameter(Mandatory)][ValidateSet('prepare', 'move', 'restore', 'cleanup', 'complete', 'abandon', 'uninstall', 'detach', 'attach', 'lock-key')][string]$Operation,
     [Parameter(Mandatory)][string]$Target,
     [string]$Source,
     [string]$Receipt,
@@ -35,6 +35,15 @@ trap {
         } catch { }
     }
     throw $failure
+}
+if ($Operation -eq 'lock-key') {
+    # Must match UpdateInstaller.FolderInstallationMutex, which Cage checks at launch.
+    $folder = [IO.Path]::GetFullPath($Target)
+    if ($folder -ne [IO.Path]::GetPathRoot($folder)) { $folder = $folder.TrimEnd('\') }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($folder.ToUpperInvariant())) } finally { $sha.Dispose() }
+    [Console]::Out.Write([BitConverter]::ToString($hash).Replace('-', ''))
+    exit 0
 }
 $manifestName = 'Cage.install-files.json'
 $identityName = 'Cage.install-id'

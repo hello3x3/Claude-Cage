@@ -23,6 +23,7 @@ type Location struct {
 	IP, CountryCode, Region, City string
 	Country, RegionCode, Timezone string
 	CheckedAt                     time.Time
+	Network                       *NetworkDetails
 }
 
 type State string

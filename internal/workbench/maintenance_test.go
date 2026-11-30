@@ -13,13 +13,14 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 )
 
 func TestMaintenanceRequiresAuthenticationAndSoftwareSource(t *testing.T) {
@@ -263,5 +264,32 @@ ls -1 "$dir" | sort | tr '\n' ','
 	want := "claude-desktop.list,debian.sources,desktop-app-" + codexID + ".list,openai-vendor.list,"
 	if got := strings.TrimSpace(string(out)); got != want {
 		t.Fatalf("codex filtered sources = %q, want %q", got, want)
+	}
+}
+
+func TestGuestDisplayScale(t *testing.T) {
+	for _, tc := range []struct {
+		name, saved, want string
+	}{
+		{"fresh profile defaults to sharp", "", "2"},
+		{"legacy missing field stays sharp", `{"keyboard":"native"}`, "2"},
+		{"explicit sharp", `{"balanced_display":false}`, "2"},
+		{"explicit balanced", `{"balanced_display":true}`, "1.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.saved != "" {
+				if err := os.WriteFile(filepath.Join(dir, "workbench.json"), []byte(tc.saved), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := guestDisplayScale(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("guestDisplayScale = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

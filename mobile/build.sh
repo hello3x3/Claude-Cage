@@ -50,11 +50,15 @@ if [[ "$platform" == ios ]]; then
     scheme=CageMobile
     if [[ "$1" == ios-ipa-basic ]]; then scheme=CageMobileBasic; fi
     output=$(mktemp -d "$mobile_dir/.build/ios/device-XXXXXXXX")
+    # Automatic signing creates or updates the development profile only when
+    # xcodebuild may contact the developer service with the Xcode account.
     xcodebuild -project ios/CageMobile.xcodeproj -scheme "$scheme" -configuration Release \
       -destination 'generic/platform=iOS' -archivePath "$output/CageMobile.xcarchive" \
+      -allowProvisioningUpdates \
       DEVELOPMENT_TEAM="$2" archive
     xcodebuild -exportArchive -archivePath "$output/CageMobile.xcarchive" \
-      -exportOptionsPlist ios/DebuggingExport.plist -exportPath "$output/export"
+      -exportOptionsPlist ios/DebuggingExport.plist -exportPath "$output/export" \
+      -allowProvisioningUpdates
     ipa="$output/export/$scheme.ipa"
     # Inspect the exported payload, which Xcode can re-sign after archiving.
     ditto -x -k "$ipa" "$output/check"

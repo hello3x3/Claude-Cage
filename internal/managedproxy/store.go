@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/exitpolicy"
-	"github.com/sylvinus/agent-vm/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -225,11 +225,32 @@ func (s *Store) Import(name, rawURL string, data []byte, id string, interval int
 	return err
 }
 
+// RouteRemovedError reports a refresh that leaves the applied route without
+// one of its hops. The store is unchanged when it is returned.
+type RouteRemovedError struct{ Message string }
+
+func (e *RouteRemovedError) Error() string { return e.Message }
+
 // ImportWithPruned imports or refreshes a source. When refreshing a source that
 // supplies nodes for a custom auto-switch relay pool, removed candidates are
 // pruned automatically as long as at least one usable candidate remains; the
 // pruned count is returned so the caller can inform the user.
 func (s *Store) ImportWithPruned(name, rawURL string, data []byte, id string, interval int, usage string) (int, error) {
+	return s.importSource(name, rawURL, data, id, interval, usage, false)
+}
+
+// ImportDroppingRoute refreshes a source the user accepted to disconnect for.
+// A route that loses a hop is cleared as a whole rather than shortened, so
+// traffic never moves to another exit until the user applies one.
+func (s *Store) ImportDroppingRoute(name, rawURL string, data []byte, id string, interval int, usage string) (int, error) {
+	return s.importSource(name, rawURL, data, id, interval, usage, true)
+}
+
+func (s *Store) clearRoute() {
+	s.Selected, s.Chain, s.RouteHops = "", nil, nil
+}
+
+func (s *Store) importSource(name, rawURL string, data []byte, id string, interval int, usage string, dropRoute bool) (int, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 100 {
 		return 0, errors.New("请填写 1–100 字节的来源名称")
@@ -253,6 +274,12 @@ func (s *Store) ImportWithPruned(name, rawURL string, data []byte, id string, in
 		if s.Sources[i].ID == id {
 			if len(s.RouteHops) > 0 {
 				nextHops, pruned, err := s.refreshRouteHopsForSource(i, src)
+				var removed *RouteRemovedError
+				if dropRoute && errors.As(err, &removed) {
+					s.Sources[i] = src
+					s.clearRoute()
+					return 0, nil
+				}
 				if err != nil {
 					return 0, err
 				}
@@ -276,6 +303,11 @@ func (s *Store) ImportWithPruned(name, rawURL string, data []byte, id string, in
 			}
 			for _, old := range s.Sources[i].Nodes {
 				if required[old.ID] && !available[old.ID] {
+					if dropRoute {
+						s.Sources[i] = src
+						s.clearRoute()
+						return 0, nil
+					}
 					reason := "节点未包含在更新中"
 					for _, issue := range skipped {
 						if issue.Name == old.Name {
@@ -283,7 +315,7 @@ func (s *Store) ImportWithPruned(name, rawURL string, data []byte, id string, in
 							break
 						}
 					}
-					return 0, fmt.Errorf("订阅更新移除或跳过了当前出口或中转节点 %q：%s；原配置已保留，请先应用其他节点再更新", old.Name, reason)
+					return 0, &RouteRemovedError{fmt.Sprintf("订阅更新移除或跳过了当前出口或中转节点 %q：%s；原配置已保留，请先应用其他节点再更新", old.Name, reason)}
 				}
 			}
 			s.Sources[i] = src

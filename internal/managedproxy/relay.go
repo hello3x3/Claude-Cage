@@ -427,7 +427,7 @@ func (s *Store) refreshRouteHopsForSource(sourceIndex int, updated Source) ([]Ro
 					break
 				}
 			}
-			return nil, 0, fmt.Errorf("订阅更新移除或跳过了当前出口或中转节点 %q：%s；原配置已保留，请先应用其他节点再更新", old.Name, reason)
+			return nil, 0, &RouteRemovedError{fmt.Sprintf("订阅更新移除或跳过了当前出口或中转节点 %q：%s；原配置已保留，请先应用其他节点再更新", old.Name, reason)}
 		}
 	}
 	nextHops := cloneRouteHops(s.RouteHops)
@@ -446,7 +446,7 @@ func (s *Store) refreshRouteHopsForSource(sourceIndex int, updated Source) ([]Ro
 			kept = append(kept, id)
 		}
 		if len(kept) == 0 {
-			return nil, 0, errors.New("订阅更新移除了当前自动切换中转组中的全部可用节点；原配置已保留，请先调整代理链再更新")
+			return nil, 0, &RouteRemovedError{"订阅更新移除了当前自动切换中转组中的全部可用节点；原配置已保留，请先调整代理链再更新"}
 		}
 		relay.NodeIDs = kept
 	}
@@ -458,7 +458,7 @@ func (s *Store) refreshRouteHopsForSource(sourceIndex int, updated Source) ([]Ro
 		if errors.Is(err, ErrLocalProxyNode) {
 			return nil, 0, err
 		}
-		return nil, 0, errors.New("订阅更新后当前自动切换中转组无可用节点；原配置已保留，请先调整代理链再更新")
+		return nil, 0, &RouteRemovedError{"订阅更新后当前自动切换中转组无可用节点；原配置已保留，请先调整代理链再更新"}
 	}
 	return nextHops, pruned, nil
 }

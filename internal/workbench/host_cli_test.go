@@ -3,6 +3,7 @@ package workbench
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func TestHostCLIAccountNamesAndRenaming(t *testing.T) {
@@ -303,6 +306,116 @@ func TestHostCLIConsoleFiltersAcrossFrames(t *testing.T) {
 	}
 	if got := p.filter([]byte("\x1b[6n\x1b[?1049h"), true); string(got) != "\x1b[?1049h" {
 		t.Fatalf("history: %q", got)
+	}
+}
+
+func TestHostCLIConsoleKeepsUTF8InsideControlStrings(t *testing.T) {
+	// ✳ (E2 9C B3) and 在 (E5 9C A8) contain 0x9c, which is not ST here.
+	title := "\x1b]0;✳ 在看需求\x07"
+	for _, test := range []struct {
+		name   string
+		chunks []string
+		want   string
+	}{
+		{"whole", []string{"前" + title + "后"}, "前" + title + "后"},
+		{"split rune", []string{"前\x1b]0;\xe2", "\x9c\xb3 在\xe5\x9c", "\xa8\x07后"}, "前\x1b]0;✳ 在在\x07后"},
+		{"after ESC", []string{"\x1b]0;\x1b✳ 题\x07后"}, "后"},
+		{"ST", []string{"\x1b]0;✳ 题\x1b\\后"}, "\x1b]0;✳ 题\x1b\\后"},
+		{"8-bit ST", []string{"\x1b]0;题\x9c后"}, "\x1b]0;题\x1b\\后"},
+		{"C1 OSC", []string{"\x9d0;✳ 题\x07后"}, "\x1b]0;✳ 题\x07后"},
+		{"DCS", []string{"前\x1bP✳ 在\x1b\\后"}, "前后"},
+		{"split DCS", []string{"前\x1bP\xe2", "\x9c\xb3 在\xe5\x9c", "\xa8\x1b\\后"}, "前后"},
+	} {
+		var p cliScreen
+		var got []byte
+		for _, chunk := range test.chunks {
+			got = append(got, p.filter([]byte(chunk), false)...)
+		}
+		if string(got) != test.want {
+			t.Errorf("%s: %q, want %q", test.name, got, test.want)
+		}
+	}
+}
+
+func TestHostCLIConsoleForwardsStatusAndTitles(t *testing.T) {
+	status := "\x1b]7501;state=idle:app=claude-code\x1b\\"
+	message := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("a"), 2048))
+	blocked := "\x1b]7501;state=blocked:kind=permission:app=claude-code:msg=" + message + "\x07"
+	full := "\x1b]2;" + strings.Repeat("长", (cliOSCLimit-2)/3) + "\x07"
+	long := "\x1b]2;" + strings.Repeat("长", (cliOSCLimit-2)/3+1) + "\x07"
+	for _, test := range []struct {
+		name    string
+		chunks  []string
+		history bool
+		want    string
+	}{
+		{"status", []string{"a" + status + "b"}, false, "a" + status + "b"},
+		{"split status", []string{"\x1b]75", "01;state=working:app=claude-code\x1b", "\\"}, false, "\x1b]7501;state=working:app=claude-code\x1b\\"},
+		{"status in history", []string{status + "b"}, true, "b"},
+		{"maximum message", []string{blocked[:500], blocked[500:]}, false, blocked},
+		{"maximum message in history", []string{blocked}, true, ""},
+		{"oversized status", []string{"\x1b]7501;state=working:msg=" + strings.Repeat("A", 8192) + "\x07ok"}, false, "ok"},
+		{"status with UTF-8", []string{"\x1b]7501;state=idle:app=题\x07b"}, false, "b"},
+		{"title in history", []string{"\x1b]2;Claude Code\x07"}, true, "\x1b]2;Claude Code\x07"},
+		{"empty title", []string{"\x1b]0;\x07"}, false, "\x1b]0;\x07"},
+		{"title with C0", []string{"\x1b]0;a\x01b\x07c"}, false, "c"},
+		{"title with C1", []string{"\x1b]0;a\u009bb\x07c"}, false, "c"},
+		{"title with invalid UTF-8", []string{"\x1b]0;a\xffb\x07c"}, false, "c"},
+		{"title at limit", []string{full + "c"}, false, full + "c"},
+		{"long title", []string{long + "c"}, false, "c"},
+		{"icon name", []string{"\x1b]1;x\x07c"}, false, "c"},
+		{"no parameter", []string{"\x1b]0\x07c"}, false, "c"},
+		{"hyperlink", []string{"\x1b]8;;https://example.test\x07c"}, false, "c"},
+		{"clipboard", []string{"\x1b]52;c;QQ==\x07c"}, false, "c"},
+		{"colour query", []string{"\x1b]11;?\x07c"}, false, "c"},
+	} {
+		var p cliScreen
+		var got []byte
+		for _, chunk := range test.chunks {
+			got = append(got, p.filter([]byte(chunk), test.history)...)
+		}
+		if string(got) != test.want {
+			t.Errorf("%s: %q, want %q", test.name, got, test.want)
+		}
+	}
+}
+
+func TestHostCLIInitialBufferedStatusIsLive(t *testing.T) {
+	// Finish the PTY before attaching so its first status is already buffered.
+	const status = "\x1b]7501;state=idle:app=claude-code\x07"
+	session := newTerminalSession(nil)
+	session.recordOutputLocked([]byte(status))
+	session.closed = true
+	close(session.done)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var upgrade websocket.Upgrader
+		conn, err := upgrade.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		if err := serveHostCLITerminal(r.Context(), &hostCLIConn{Conn: conn}, session); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var event hostCLIEvent
+	if err := ws.ReadJSON(&event); err != nil || event.Type != "terminal" {
+		t.Fatalf("initial event %q, error %v", event.Type, err)
+	}
+	kind, frame, err := ws.ReadMessage()
+	if err != nil || kind != websocket.BinaryMessage || string(frame) != "o"+status {
+		t.Fatalf("buffered startup frame %q, error %v", frame, err)
+	}
+	if err := ws.ReadJSON(&event); err != nil || event.Type != "exit" {
+		t.Fatalf("final event %q, error %v", event.Type, err)
 	}
 }
 

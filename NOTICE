@@ -9,6 +9,8 @@ Their license texts and source notices are distributed in Contents/Resources/lic
 Mihomo's corresponding source is distributed alongside the macOS release.
 PDF metadata processing additionally uses pdfcpu, hhrutter/tiff and
 xdg-go/stringprep. Their license texts are included in THIRD_PARTY_LICENSES.
+Local IP classification uses ip2location/ip2proxy-go and lukechampine.com/uint128.
+Their license texts are included in THIRD_PARTY_LICENSES.
 The root MIT license does not replace these third-party license terms.
 
 agent-vm

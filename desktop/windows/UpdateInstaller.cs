@@ -9,14 +9,22 @@ internal static class UpdateInstaller
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     private static extern int MessageBoxW(IntPtr owner, string text, string title, uint flags);
     private const string InstallationMutex = @"Global\Cage.Installation";
-    private static string TransactionMutex(string target) =>
-        @"Global\Cage.Update-" + Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(target.ToUpperInvariant())));
+    // NSIS may spell a folder with "..", "." or a trailing separator; each
+    // spelling of one folder must name the same lock.
+    private static string FolderKey(string target) =>
+        Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(target)).ToUpperInvariant())));
+    private static string TransactionMutex(string target) => @"Global\Cage.Update-" + FolderKey(target);
+    // NSIS derives the same name through installation-files.ps1 -Operation lock-key.
+    internal static string FolderInstallationMutex(string target) => InstallationMutex + "-" + FolderKey(target);
 
     // NSIS only probes the installed images once before unpacking. A Cage
     // started after that keeps running from the folder detach renames.
+    // Only locks for this folder count: the shared installation mutex is also
+    // held while another account installs into its own folder.
     public static bool InstallationInProgress(string target, bool launchedByUpdate)
     {
-        return Exists(InstallationMutex) || (!launchedByUpdate && Exists(TransactionMutex(target)));
+        return Exists(FolderInstallationMutex(target)) || (!launchedByUpdate && Exists(TransactionMutex(target)));
         static bool Exists(string name)
         {
             try
@@ -190,7 +198,7 @@ internal static class UpdateInstaller
                         if (!plan.UnsignedSource) Authenticode.SamePublisher(Path.Combine(plan.Target, "Cage.exe"), plan.Publisher);
                         Result(false, "更新未完成，原应用已保留：" + detail);
                         UpdateRecovery.CleanupDirectory(backup); backup = null;
-                        // The restored App refuses to start while either lock exists.
+                        // The restored App refuses to start while the transaction lock exists.
                         installationLock.Dispose(); transaction?.Dispose(); transaction = null;
                         Process.Start(new ProcessStartInfo(Path.Combine(plan.Target, "Cage.exe")) { UseShellExecute = false, WorkingDirectory = plan.Target });
                         return 1;
@@ -245,7 +253,13 @@ internal static class UpdateInstaller
                 }
             }
             Result(false, "更新未完成：" + detail);
-            if (recoveryIncomplete && OperatingSystem.IsWindows()) MessageBoxW(IntPtr.Zero, detail, "Cage 更新需要恢复", 0x00010010);
+            if (recoveryIncomplete && OperatingSystem.IsWindows())
+            {
+                // The launch guard reads a held transaction as an update in progress,
+                // so opening Cage would do nothing until this dialog is dismissed.
+                transaction?.Dispose(); transaction = null;
+                MessageBoxW(IntPtr.Zero, detail, "Cage 更新需要恢复", 0x00010010);
+            }
             return 1;
         }
         finally

@@ -553,8 +553,14 @@ func TestExitProbeClassifiesTLSHandshakeEOFAndTimeout(t *testing.T) {
 	}()
 	eofServices := []exitProbeService{{id: "eof", name: "EOF 服务", endpoint: "https://" + eofLn.Addr().String()}}
 	ip, err := probeExitIPServices(context.Background(), &http.Client{Timeout: 2 * time.Second}, eofServices, time.Minute, "")
-	if ip != "" || !errors.Is(err, ErrTLSHandshakeFailed) || errors.Is(err, ErrProxyConnectFailed) || errors.Is(err, ErrExitProbeTimeout) || !strings.Contains(err.Error(), "TLS 握手失败") || !strings.Contains(err.Error(), "client-fingerprint: safari") {
-		t.Fatalf("TLS EOF expected ErrTLSHandshakeFailed with client-fingerprint hint, got ip=%q err=%v", ip, err)
+	if ip != "" || !errors.Is(err, ErrTLSHandshakeFailed) || errors.Is(err, ErrProxyConnectFailed) || errors.Is(err, ErrExitProbeTimeout) || !strings.Contains(err.Error(), "TLS 握手失败") || !strings.Contains(err.Error(), "client-fingerprint: safari") || !strings.Contains(err.Error(), "公网 IPv4") {
+		t.Fatalf("TLS EOF expected ErrTLSHandshakeFailed with client-fingerprint and IPv4 hints, got ip=%q err=%v", ip, err)
+	}
+	// An exit without IPv4 also ends here; when the connectivity check fails
+	// too, the node advice still names the IPv4 requirement.
+	ip, err = probeExitIPServices(context.Background(), &http.Client{Timeout: 2 * time.Second}, eofServices, time.Minute, "https://"+eofLn.Addr().String())
+	if ip != "" || !errors.Is(err, ErrProxyConnectFailed) || errors.Is(err, ErrTLSHandshakeFailed) || !strings.Contains(err.Error(), "代理节点无法连通") || !strings.Contains(err.Error(), "公网 IPv4") {
+		t.Fatalf("TLS EOF with an unreachable connectivity check expected ErrProxyConnectFailed with IPv4 hint, got ip=%q err=%v", ip, err)
 	}
 
 	// Server that accepts TCP and stalls during TLS handshake -> TLS handshake timeout.
@@ -706,6 +712,7 @@ func TestDiagnosticProbeReasonAnd503Contract(t *testing.T) {
 		{"timeout", ErrExitProbeTimeout, "timeout"},
 		{"deadline", context.DeadlineExceeded, "timeout"},
 		{"proxy connect", ErrProxyConnectFailed, "proxy_connect"},
+		{"interface dial", ErrInterfaceDialRefused, "interface_dial"},
 		{"other", errors.New("https://user:pass@private.example/secret"), "probe_failed"},
 	} {
 		if got := diagnosticProbeReason(tc.err); got != tc.want {

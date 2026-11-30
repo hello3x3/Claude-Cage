@@ -1,0 +1,315 @@
+package cage
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
+)
+
+// stallingTLSServices accepts TCP and never answers the ClientHello, which the
+// probe reports as a TLS handshake timeout. onAccept runs for every connection,
+// standing in for the core logging while it dials the node.
+func stallingTLSServices(t *testing.T, onAccept func()) []exitProbeService {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done); ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			onAccept()
+			go func(conn net.Conn) {
+				defer conn.Close()
+				<-done
+			}(c)
+		}
+	}()
+	return []exitProbeService{{id: "a", name: "主检测服务", endpoint: "https://" + ln.Addr().String()}, {id: "b", name: "备用检测服务", endpoint: "https://" + ln.Addr().String()}}
+}
+
+func useDiagnosticStore(t *testing.T) *diagnostics.Store {
+	t.Helper()
+	store := diagnostics.New(t.TempDir())
+	previous := diagnostics.Default()
+	diagnostics.SetDefault(store)
+	t.Cleanup(func() { diagnostics.SetDefault(previous) })
+	return store
+}
+
+func dialFailureRecord(stage, cause, hop string) string {
+	record := managedproxy.DialFailureMarker + stage + "/" + cause
+	if hop != "" {
+		record += " hop=" + hop
+	}
+	return record
+}
+
+func TestExitProbeReportsCoreRealityAuthFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		selected bool
+		hops     []string
+		want     string
+		unwanted []string
+	}{
+		{"relay on applied route", true, []string{managedproxy.RouteHopRelay}, "代理链中的中转节点", []string{"最终出口节点"}},
+		{"exit on applied route", true, []string{managedproxy.RouteHopExit}, "代理链中的最终出口节点", []string{"中转节点"}},
+		{"single node", true, []string{managedproxy.RouteHopSingle}, "所选代理节点", []string{"中转节点", "最终出口节点"}},
+		{"conflicting hops", true, []string{managedproxy.RouteHopRelay, managedproxy.RouteHopExit}, "代理核心与代理节点握手", []string{"中转节点", "最终出口节点"}},
+		{"unconfirmed hop", true, []string{""}, "代理核心与代理节点握手", []string{"中转节点", "最终出口节点"}},
+		{"other route", false, []string{managedproxy.RouteHopRelay}, "代理核心与代理节点握手", []string{"中转节点", "最终出口节点"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := useDiagnosticStore(t)
+			services := stallingTLSServices(t, func() {
+				_ = store.Record("warn", "proxy", "[TCP] dial CAGE --> ipv4.icanhazip.com:443 error: 203.0.113.5:443 connect error: REALITY authentication failed")
+				for _, hop := range tc.hops {
+					_ = store.Record("warn", "proxy", dialFailureRecord(managedproxy.DialStageHandshake, "reality", hop))
+				}
+			})
+			var checks atomic.Int32
+			reachable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				checks.Add(1)
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer reachable.Close()
+			ctx := context.Background()
+			if tc.selected {
+				ctx = context.WithValue(ctx, selectedRouteProbe{}, true)
+			}
+			ip, err := probeExitIPServices(ctx, &http.Client{Timeout: 150 * time.Millisecond}, services, time.Minute, reachable.URL)
+			if ip != "" || !errors.Is(err, ErrRealityAuthFailed) || errors.Is(err, ErrTLSHandshakeFailed) || errors.Is(err, ErrProxyConnectFailed) {
+				t.Fatalf("expected ErrRealityAuthFailed only, got ip=%q err=%v", ip, err)
+			}
+			message := err.Error()
+			for _, want := range []string{"代理节点 REALITY 认证失败", tc.want, "public-key", "short-id", "servername", "不是目标网站的 TLS 问题", "不会有帮助", "外网保持关闭", "备用检测服务", "（代码 node.handshake.reality）"} {
+				if !strings.Contains(message, want) {
+					t.Fatalf("missing %q: %s", want, message)
+				}
+			}
+			for _, unwanted := range append([]string{"TLS 握手超时", "client-fingerprint", "可尝试在", "203.0.113.5"}, tc.unwanted...) {
+				if strings.Contains(message, unwanted) {
+					t.Fatalf("unexpected %q: %s", unwanted, message)
+				}
+			}
+			if checks.Load() != 0 {
+				t.Fatalf("REALITY failure must not run the connectivity check, got %d", checks.Load())
+			}
+			if reason := diagnosticProbeReason(err); reason != "reality_auth" {
+				t.Fatalf("diagnostic reason = %q", reason)
+			}
+		})
+	}
+}
+
+// When no service got an answer in its handshake, the step the core logged
+// decides the report.
+func TestExitProbeReportsTheStepTheCoreStoppedAt(t *testing.T) {
+	for _, tc := range []struct {
+		stage, cause string
+		is           error
+		reason       string
+		wanted       []string
+		unwanted     []string
+	}{
+		{managedproxy.DialStageBind, "address-unavailable", ErrProxyBindFailed, "proxy_bind",
+			[]string{"经本机网卡连接代理节点失败", "没有离开本机", "TUN", "更换节点或 DNS 端点不会有帮助"}, []string{"TLS 握手", "client-fingerprint"}},
+		{managedproxy.DialStageBind, "interface-missing", ErrProxyBindFailed, "proxy_bind",
+			[]string{"网卡已不存在", "自动重新绑定"}, []string{"TLS 握手", "client-fingerprint"}},
+		{managedproxy.DialStageResolve, "not-found", ErrProxyResolveFailed, "proxy_resolve",
+			[]string{"解析代理节点地址失败", "所选代理节点的域名没有解析到地址", "节点 DNS"}, []string{"TLS", "client-fingerprint"}},
+		{managedproxy.DialStageResolve, "unavailable", ErrProxyResolveFailed, "proxy_resolve",
+			[]string{"DNS 均没有应答", "不会改用系统 DNS"}, []string{"TLS", "client-fingerprint"}},
+		{managedproxy.DialStageConnect, "refused", ErrProxyConnectFailed, "proxy_connect",
+			[]string{"连接代理节点失败", "所选代理节点拒绝了连接", "端口"}, []string{"TLS", "client-fingerprint"}},
+		{managedproxy.DialStageConnect, "timeout", ErrProxyConnectFailed, "proxy_connect",
+			[]string{"连接所选代理节点超时"}, []string{"TLS", "client-fingerprint"}},
+		{managedproxy.DialStageConnect, "unreachable", ErrProxyConnectFailed, "proxy_connect",
+			[]string{"没有到所选代理节点的路由"}, []string{"TLS", "client-fingerprint"}},
+		{managedproxy.DialStageHandshake, "certificate", ErrProxyHandshakeFailed, "proxy_handshake",
+			[]string{"与代理节点握手失败", "证书没有通过验证", "skip-cert-verify", "不是目标网站的 TLS 问题"}, []string{"client-fingerprint"}},
+		{managedproxy.DialStageHandshake, "ech", ErrProxyHandshakeFailed, "proxy_handshake",
+			[]string{"与代理节点握手失败", "ECH", "ech-opts", "不是目标网站的 TLS 问题"}, []string{"client-fingerprint"}},
+		{managedproxy.DialStageHandshake, "rejected", ErrProxyHandshakeFailed, "proxy_handshake",
+			[]string{"拒绝了认证", "密码、UUID"}, []string{"client-fingerprint", "TLS"}},
+		{managedproxy.DialStageHandshake, "timeout", ErrProxyHandshakeFailed, "proxy_handshake",
+			[]string{"没有等到应答", "UDP", "client-fingerprint: safari"}, []string{"分段传输"}},
+		{managedproxy.DialStageHandshake, "closed", ErrProxyHandshakeFailed, "proxy_handshake",
+			[]string{"在握手完成前关闭了连接"}, []string{"client-fingerprint"}},
+	} {
+		t.Run(tc.stage+"/"+tc.cause, func(t *testing.T) {
+			store := useDiagnosticStore(t)
+			services := stallingTLSServices(t, func() {
+				_ = store.Record("warn", "proxy", dialFailureRecord(tc.stage, tc.cause, managedproxy.RouteHopSingle))
+			})
+			var checks atomic.Int32
+			reachable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				checks.Add(1)
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer reachable.Close()
+			ctx := context.WithValue(context.Background(), selectedRouteProbe{}, true)
+			ip, err := probeExitIPServices(ctx, &http.Client{Timeout: 150 * time.Millisecond}, services, time.Minute, reachable.URL)
+			if ip != "" || !errors.Is(err, tc.is) || errors.Is(err, ErrTLSHandshakeFailed) || errors.Is(err, ErrExitProbeTimeout) || errors.Is(err, ErrRealityAuthFailed) {
+				t.Fatalf("got ip=%q err=%v", ip, err)
+			}
+			code := "node." + tc.stage + "." + tc.cause
+			if usererror.Code(err) != code {
+				t.Fatalf("code = %q, want %q", usererror.Code(err), code)
+			}
+			message := err.Error()
+			for _, want := range append([]string{"外网保持关闭。（代码 " + code + "）", "备用检测服务"}, tc.wanted...) {
+				if !strings.Contains(message, want) {
+					t.Fatalf("missing %q: %s", want, message)
+				}
+			}
+			for _, unwanted := range tc.unwanted {
+				if strings.Contains(message, unwanted) {
+					t.Fatalf("unexpected %q: %s", unwanted, message)
+				}
+			}
+			if checks.Load() != 0 {
+				t.Fatalf("a logged dial failure must not run the connectivity check, got %d", checks.Load())
+			}
+			if reason := diagnosticProbeReason(err); reason != tc.reason {
+				t.Fatalf("diagnostic reason = %q", reason)
+			}
+		})
+	}
+}
+
+// The core log is shared with other traffic. A service that got an answer, or
+// failed on a certificate of its own, was carried by the node, whatever the
+// core logged meanwhile.
+func TestExitProbeKeepsAnAnswerDespiteALoggedDialFailure(t *testing.T) {
+	store := useDiagnosticStore(t)
+	logged := func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			_ = store.Record("warn", "proxy", dialFailureRecord(managedproxy.DialStageConnect, "refused", managedproxy.RouteHopSingle))
+		}
+	}
+	plain := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	plain.Config.ConnState = logged
+	plain.Start()
+	defer plain.Close()
+	untrusted := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	untrusted.Config.ConnState = logged
+	untrusted.StartTLS()
+	defer untrusted.Close()
+	for _, tc := range []struct {
+		name, endpoint string
+		want           error
+	}{
+		{"plain HTTP answer", "https://" + strings.TrimPrefix(plain.URL, "http://"), http.ErrSchemeMismatch},
+		{"certificate of its own", untrusted.URL, ErrTLSHandshakeFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			services := []exitProbeService{{id: "a", name: "主检测服务", endpoint: tc.endpoint}}
+			ctx := context.WithValue(context.Background(), selectedRouteProbe{}, true)
+			_, err := probeExitIPServices(ctx, &http.Client{Timeout: 2 * time.Second}, services, time.Minute, "")
+			if !errors.Is(err, tc.want) || errors.Is(err, ErrProxyConnectFailed) || usererror.Code(err) != "" {
+				t.Fatalf("got %v (code %q)", err, usererror.Code(err))
+			}
+		})
+	}
+}
+
+// Retries and other traffic can log a different failure beside the one that
+// keeps happening.
+func TestExitProbeReportsTheMostFrequentDialFailure(t *testing.T) {
+	store := useDiagnosticStore(t)
+	var once sync.Once
+	services := stallingTLSServices(t, func() {
+		once.Do(func() {
+			for _, record := range []string{
+				dialFailureRecord(managedproxy.DialStageConnect, "timeout", managedproxy.RouteHopExit),
+				dialFailureRecord(managedproxy.DialStageConnect, "refused", managedproxy.RouteHopRelay),
+				dialFailureRecord(managedproxy.DialStageConnect, "refused", managedproxy.RouteHopRelay),
+			} {
+				_ = store.Record("warn", "proxy", record)
+			}
+		})
+	})
+	_, err := probeExitIPServices(context.WithValue(context.Background(), selectedRouteProbe{}, true), &http.Client{Timeout: 150 * time.Millisecond}, services, time.Minute, "")
+	if !errors.Is(err, ErrProxyConnectFailed) || !strings.Contains(err.Error(), "代理链中的中转节点拒绝了连接") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestExitProbeIgnoresDialFailureBeforeTheProbe(t *testing.T) {
+	store := useDiagnosticStore(t)
+	_ = store.Record("warn", "proxy", "[ip] connect error: REALITY authentication failed")
+	_ = store.Record("warn", "proxy", dialFailureRecord(managedproxy.DialStageHandshake, "reality", managedproxy.RouteHopRelay))
+	_ = store.Record("warn", "exit-probe", dialFailureRecord(managedproxy.DialStageHandshake, "reality", ""))
+	time.Sleep(20 * time.Millisecond)
+	services := stallingTLSServices(t, func() {
+		_ = store.Record("warn", "exit-probe", "error="+dialFailureRecord(managedproxy.DialStageHandshake, "reality", ""))
+	})
+	ip, err := probeExitIPServices(context.WithValue(context.Background(), selectedRouteProbe{}, true), &http.Client{Timeout: 150 * time.Millisecond}, services, time.Minute, "")
+	if ip != "" || errors.Is(err, ErrRealityAuthFailed) || !errors.Is(err, ErrTLSHandshakeFailed) || !strings.Contains(err.Error(), "TLS 握手超时") || usererror.Code(err) != "" {
+		t.Fatalf("an earlier or non-core record must not change the classification: ip=%q err=%v", ip, err)
+	}
+}
+
+// closingServices accepts TCP and closes at once, as the core's local port
+// does when the node behind it drops the stream.
+func closingServices(t *testing.T) ([]exitProbeService, string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	address := ln.Addr().String()
+	return []exitProbeService{{id: "a", name: "主检测服务", endpoint: "https://" + address}}, "http://" + address
+}
+
+// The core logs every node it cannot reach. With nothing logged and nothing
+// carried, not even to the plain connectivity address, the node itself is the
+// one that dropped the stream.
+func TestExitProbeReadsACoreSilentAboutAClosedStream(t *testing.T) {
+	services, reachability := closingServices(t)
+	_, err := probeExitIPServices(context.Background(), &http.Client{Timeout: 2 * time.Second}, services, time.Minute, reachability)
+	if !errors.Is(err, ErrProxyConnectFailed) || usererror.Code(err) != "" || !strings.Contains(err.Error(), "代理节点无法连通") {
+		t.Fatalf("without the core's log the probe must not read its silence: %v", err)
+	}
+	useDiagnosticStore(t)
+	_, err = probeExitIPServices(context.Background(), &http.Client{Timeout: 2 * time.Second}, services, time.Minute, reachability)
+	if !errors.Is(err, ErrProxyConnectFailed) || usererror.Code(err) != "node.forward.closed" {
+		t.Fatalf("got %v", err)
+	}
+	for _, want := range []string{"经代理节点转发请求失败", "没有记录到连接节点失败", "密码、UUID", "公网 IPv4", "外网保持关闭。（代码 node.forward.closed）"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("missing %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "client-fingerprint") || strings.Contains(err.Error(), "分段传输") {
+		t.Fatalf("advice for another failure: %v", err)
+	}
+}

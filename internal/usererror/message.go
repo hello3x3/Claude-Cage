@@ -22,6 +22,7 @@ import (
 
 type failure struct {
 	message string
+	code    string
 	cause   error
 }
 
@@ -30,6 +31,26 @@ func (e *failure) Unwrap() error { return e.cause }
 
 func New(action, reason, next string, cause error) error {
 	return &failure{message: action + "失败：" + strings.TrimRight(reason, "。；;") + "。" + next, cause: cause}
+}
+
+// Coded is New for a failure with a name of its own: lowercase words joined
+// by dots, from the area to the exact cause. The code closes the message, so
+// a report or a screenshot names the failure whatever language the rest is
+// shown in, and it does not change when the wording does.
+func Coded(code, action, reason, next string, cause error) error {
+	return &failure{message: action + "失败：" + strings.TrimRight(reason, "。；;") + "。" + next + "（代码 " + code + "）", code: code, cause: cause}
+}
+
+// Code returns the code of the outermost coded failure in err's chain.
+func Code(err error) string {
+	var coded *failure
+	for errors.As(err, &coded) {
+		if coded.code != "" {
+			return coded.code
+		}
+		err = coded.cause
+	}
+	return ""
 }
 
 func Wrap(action string, cause error, next string) error {

@@ -21,14 +21,14 @@ import (
 
 	"al.essio.dev/pkg/shellescape"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/vm"
+	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 	"github.com/lima-vm/lima/v2/pkg/guestidentity"
-	"github.com/sylvinus/agent-vm/internal/cage"
-	"github.com/sylvinus/agent-vm/internal/containerenv"
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
-	"github.com/sylvinus/agent-vm/internal/guestprofile"
-	"github.com/sylvinus/agent-vm/internal/host"
-	"github.com/sylvinus/agent-vm/internal/vm"
-	"github.com/sylvinus/agent-vm/internal/vmname"
 )
 
 //go:embed device_reset.py
@@ -106,21 +106,23 @@ type deviceResetResult struct {
 }
 
 type deviceResetStatus struct {
-	Supported         bool                      `json:"supported"`
-	UnsupportedReason string                    `json:"unsupported_reason,omitempty"`
-	RuntimeKind       string                    `json:"runtime_kind"`
-	HostOS            string                    `json:"host_os"`
-	Container         bool                      `json:"container"`
-	VMRunning         bool                      `json:"vm_running"`
-	Ready             bool                      `json:"ready"`
-	LegacyProfile     bool                      `json:"legacy_profile"`
-	Current           deviceResetSummary        `json:"current"`
-	Targets           []deviceResetTarget       `json:"targets"`
-	Protected         []string                  `json:"protected"`
-	Archives          []deviceResetArchive      `json:"archives"`
-	RecoveryBatches   []deviceResetBatch        `json:"recovery_batches"`
-	LastResult        *deviceResetResult        `json:"last_result,omitempty"`
-	AudioModels       []guestprofile.AudioModel `json:"audio_models"`
+	CanRenameHostname        bool                      `json:"can_rename_hostname"`
+	HostnameRecoveryRequired bool                      `json:"hostname_recovery_required"`
+	Supported                bool                      `json:"supported"`
+	UnsupportedReason        string                    `json:"unsupported_reason,omitempty"`
+	RuntimeKind              string                    `json:"runtime_kind"`
+	HostOS                   string                    `json:"host_os"`
+	Container                bool                      `json:"container"`
+	VMRunning                bool                      `json:"vm_running"`
+	Ready                    bool                      `json:"ready"`
+	LegacyProfile            bool                      `json:"legacy_profile"`
+	Current                  deviceResetSummary        `json:"current"`
+	Targets                  []deviceResetTarget       `json:"targets"`
+	Protected                []string                  `json:"protected"`
+	Archives                 []deviceResetArchive      `json:"archives"`
+	RecoveryBatches          []deviceResetBatch        `json:"recovery_batches"`
+	LastResult               *deviceResetResult        `json:"last_result,omitempty"`
+	AudioModels              []guestprofile.AudioModel `json:"audio_models"`
 }
 
 type guestResetInspectResponse struct {
@@ -212,6 +214,7 @@ func protectedDeviceResetItems() []string {
 }
 
 func (s *Server) registerDeviceReset(mux *discoverableMux) {
+	mux.HandleFunc("POST /api/environment/device-reset/hostname", s.guestHostnameHandler)
 	mux.HandleFunc("GET /api/environment/device-reset", s.deviceResetStatusHandler)
 	mux.HandleFunc("POST /api/environment/device-reset/preview", s.deviceResetPreviewHandler)
 	mux.HandleFunc("POST /api/environment/device-reset/execute", s.deviceResetExecuteHandler)
@@ -483,6 +486,10 @@ func (s *Server) deviceResetStatusHandler(w http.ResponseWriter, r *http.Request
 
 	runtimeKind, id, _ := s.detectRuntimeAndIdentity(ctx)
 	status.RuntimeKind = runtimeKind
+	if s.canManageGuestHostname(r) {
+		status.HostnameRecoveryRequired = s.hostnameChangePending()
+		status.CanRenameHostname = ready && profile != nil && id != nil && !status.HostnameRecoveryRequired
+	}
 
 	var guestHostname, guestMidPrefix string
 	if ready {
@@ -614,6 +621,9 @@ func (s *Server) deviceResetExecuteHandler(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) error {
+	if s.hostnameChangePending() {
+		return errors.New("请先恢复上次中断的主机名修改，再执行换机")
+	}
 	ctx := s.operationContext()
 	s.setMessage("正在读取当前环境身份并生成新硬件与系统指纹…")
 
@@ -819,6 +829,9 @@ func moveIfExists(src, dst string) (bool, error) {
 }
 
 func (s *Server) executeRebuildDeviceReset(customOpts guestprofile.Options, irreversible bool) error {
+	if s.hostnameChangePending() {
+		return errors.New("请先恢复上次中断的主机名修改，再执行换机")
+	}
 	ctx := s.operationContext()
 	s.setMessage("正在准备新机配置与安全归档…")
 
@@ -1169,6 +1182,9 @@ func (s *Server) deviceResetRestoreHandler(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) restoreDeviceArchive(archiveID string) error {
+	if s.hostnameChangePending() {
+		return errors.New("请先恢复上次中断的主机名修改，再恢复设备归档")
+	}
 	ctx := s.operationContext()
 	archiveDir := filepath.Join(s.deviceResetArchivesRoot(), archiveID)
 	data, err := os.ReadFile(filepath.Join(archiveDir, "manifest.json"))

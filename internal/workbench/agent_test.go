@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/cage"
-	"github.com/sylvinus/agent-vm/internal/guestprofile"
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 )
 
 func agentTestController(t *testing.T) *Server {
@@ -80,6 +80,88 @@ func TestAgentMissingAccountAsksForCreate(t *testing.T) {
 	}
 	if w := request(s, "GET", "/api/settings", "", "", true); w.Code != 423 || w.Header().Get("X-Cage-Recovery") != accountMissingRecovery {
 		t.Fatalf("missing account response: %d %q", w.Code, w.Header().Get("X-Cage-Recovery"))
+	}
+	if _, err := AgentCall(context.Background(), s.configPath, "status", nil); !errors.As(err, &ae) || ae.Code != "account_missing" {
+		t.Fatalf("missing account status: %#v", err)
+	}
+}
+
+// Quitting the desktop window locks the shared account while an agent job can
+// still be running. The agent keeps a reduced view of its job and readiness.
+func TestAgentLockedAccountKeepsJobAndStatusReadable(t *testing.T) {
+	s := agentTestController(t)
+	const secret = "secret-node.example"
+	started, release := make(chan struct{}), make(chan struct{})
+	job, err := s.submitJobWithInitiator(jobInitiatorAgent, "start", func() error {
+		s.setMessage("正在安装 " + secret)
+		s.jobs.execution().setSetupProgress(&SetupProgress{Phase: "tools", Label: secret, Total: 2048})
+		close(started)
+		select {
+		case <-release:
+		case <-t.Context().Done():
+		}
+		return errors.New("代理节点 " + secret + " 拒绝连接")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitJobSignal(t, started)
+	s.account.lock()
+
+	data, err := AgentJob(context.Background(), s.configPath, job.ID)
+	var running lockedAgentJob
+	if err != nil || json.Unmarshal(data, &running) != nil || running.ID != job.ID || !running.Running || !running.AccountLocked || running.Initiator != jobInitiatorAgent || strings.Contains(string(data), secret) || running.Message != "进行中" || running.SetupProgress == nil || running.SetupProgress.Total != 2048 {
+		t.Fatalf("locked job poll: %s %v", data, err)
+	}
+	data, err = AgentCall(context.Background(), s.configPath, "status", nil)
+	var status lockedAgentStatus
+	if err != nil || json.Unmarshal(data, &status) != nil || !status.AccountLocked || status.Job.ID != job.ID || !status.Job.Running || strings.Contains(string(data), secret) || status.Job.SetupProgress == nil || status.Job.SetupProgress.Phase != "tools" {
+		t.Fatalf("locked status: %s %v", data, err)
+	}
+	if strings.Contains(string(data), "projects") || strings.Contains(string(data), "location") || strings.Contains(string(data), "safety") {
+		t.Fatalf("locked status exposed workbench details: %s", data)
+	}
+
+	close(release)
+	deadline := time.Now().Add(3 * time.Second)
+	for current, _ := s.jobs.find(job.ID); current.Running; current, _ = s.jobs.find(job.ID) {
+		if time.Now().After(deadline) {
+			t.Fatal("job did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	data, err = AgentJob(context.Background(), s.configPath, job.ID)
+	var failed lockedAgentJob
+	if err != nil || json.Unmarshal(data, &failed) != nil || failed.Running || failed.Error == "" || !failed.AccountLocked || strings.Contains(string(data), secret) {
+		t.Fatalf("locked failed job: %s %v", data, err)
+	}
+
+	var ae *AgentError
+	for _, operation := range []string{"settings.get", "proxy.status", "terminals.get"} {
+		if _, err := AgentCall(context.Background(), s.configPath, operation, nil); !errors.As(err, &ae) || ae.Code != "account_locked" {
+			t.Fatalf("%s while locked: %v", operation, err)
+		}
+	}
+	if _, err := AgentCall(context.Background(), s.configPath, "diagnostics.status", nil); err != nil {
+		t.Fatalf("diagnostics.status while locked: %v", err)
+	}
+	if _, err := AgentJob(context.Background(), s.configPath, "0123456789ab"); !errors.As(err, &ae) || ae.Code != "job_not_found" {
+		t.Fatalf("unknown job while locked: %v", err)
+	}
+	// The workbench's own polling keeps its lock screen.
+	for _, path := range []string{"/api/status", "/api/agent/jobs/" + job.ID} {
+		if w := requestWithHeader(s, "GET", path, "", jobInitiatorHeader, jobInitiatorDesktop); w.Code != http.StatusLocked {
+			t.Fatalf("desktop %s while locked: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	if w := requestWithHeader(s, "POST", "/api/stop", "{}", jobInitiatorHeader, jobInitiatorAgent); w.Code != http.StatusLocked {
+		t.Fatalf("agent stop while locked: %d", w.Code)
+	}
+
+	s.account.setKey(make([]byte, 32))
+	data, err = AgentJob(context.Background(), s.configPath, job.ID)
+	if err != nil || !strings.Contains(string(data), secret) || strings.Contains(string(data), "account_locked") {
+		t.Fatalf("unlocked job: %s %v", data, err)
 	}
 }
 

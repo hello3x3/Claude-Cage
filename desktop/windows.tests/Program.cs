@@ -77,6 +77,7 @@ foreach (var (work, dpi) in new[] {
     Check(work.Contains(restored), "saved window is inaccessible after a monitor or DPI change");
 }
 Check(WindowLayout.Bounds(new(0, 0, 3840, 2080), 96, null).Width > 2500, "4K window stayed at a fixed 1280 pixels");
+Check(WindowLayout.Bounds(new(0, 0, 1920, 1040), 144, null).Width >= 1700, "1080p@150% initial window opened cramped");
 Check(WindowLayout.Bounds(new(0, 0, 3840, 2080), 192, new(100, 100, 1000, 700, 96, false)).Width == 2000,
     "restoring a user size did not account for the new monitor DPI");
 Console.WriteLine($"Windows window layout: {assertions} assertions passed.");
@@ -93,6 +94,47 @@ if (OperatingSystem.IsWindows())
         Check(!UpdateInstaller.InstallationInProgress(updateTarget + "-other", false), "another installation folder was blocked");
     }
     Check(!UpdateInstaller.InstallationInProgress(updateTarget, false), "closed update transaction still blocked startup");
+    using (new Mutex(false, @"Global\Cage.Installation"))
+        Check(!UpdateInstaller.InstallationInProgress(updateTarget, false), "an installer for another folder or account blocked startup");
+    using (new Mutex(false, UpdateInstaller.FolderInstallationMutex(updateTarget)))
+    {
+        Check(UpdateInstaller.InstallationInProgress(updateTarget, false), "App could start while NSIS replaced its folder");
+        Check(UpdateInstaller.InstallationInProgress(updateTarget, true), "updated App started before NSIS released its folder");
+        Check(!UpdateInstaller.InstallationInProgress(updateTarget + "-other", false), "NSIS for another folder blocked startup");
+    }
+    using (new Mutex(false, UpdateInstaller.FolderInstallationMutex(Path.Combine(updateTarget, "resources", ".."))))
+        Check(UpdateInstaller.InstallationInProgress(updateTarget, false), "a lock named through '..' did not block its folder");
+    // NSIS is x86 and runs the helper with SysWOW64 Windows PowerShell 5.1.
+    var lockScript = Path.Combine(Path.GetTempPath(), "cage-lock-key-" + Guid.NewGuid().ToString("N") + ".ps1");
+    using (var resource = typeof(UpdateInstaller).Assembly.GetManifestResourceStream("Cage.InstallationFiles.ps1")!)
+    using (var output = File.Create(lockScript)) resource.CopyTo(output);
+    try
+    {
+        Func<string, string> nsisLockName = target =>
+        {
+            var start = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.SystemX86), "WindowsPowerShell", "v1.0", "powershell.exe"))
+                { UseShellExecute = false, RedirectStandardOutput = true };
+            foreach (var argument in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", lockScript, "-Operation", "lock-key", "-Target", target })
+                start.ArgumentList.Add(argument);
+            using var helper = System.Diagnostics.Process.Start(start)!;
+            var folderKey = helper.StandardOutput.ReadToEnd();
+            helper.WaitForExit();
+            return helper.ExitCode == 0 ? @"Global\Cage.Installation-" + folderKey : "helper exit " + helper.ExitCode;
+        };
+        var nsisTarget = Path.Combine(Path.GetTempPath(), "Cage 安装 " + Guid.NewGuid().ToString("N"));
+        var lockName = UpdateInstaller.FolderInstallationMutex(nsisTarget);
+        var dotted = Path.Combine(nsisTarget, "resources", "..");
+        var trailing = nsisTarget + Path.DirectorySeparatorChar;
+        var detour = Path.Combine(Path.GetDirectoryName(nsisTarget)!, ".", "other", "..", Path.GetFileName(nsisTarget));
+        foreach (var spelling in new[] { dotted, trailing, detour, nsisTarget.Replace('\\', '/') })
+            Check(UpdateInstaller.FolderInstallationMutex(spelling) == lockName, "launch guard named a different lock for " + spelling);
+        foreach (var spelling in new[] { nsisTarget, dotted, trailing })
+        {
+            var name = nsisLockName(spelling);
+            Check(name == lockName, $"NSIS and the launch guard named different locks for {spelling}: {name}");
+        }
+    }
+    finally { File.Delete(lockScript); }
 }
 Check(UpdatePolicy.IsWorkbench("http://localhost:4321/", 4321), "expected local origin rejected");
 Check(UpdatePolicy.AllowMicrophonePermission("http://localhost:4321/", 4321), "local workbench microphone permission rejected");

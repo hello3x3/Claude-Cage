@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sylvinus/agent-vm/internal/cage"
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
-	"github.com/sylvinus/agent-vm/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
 func TestExecutionFailureNamesWindowsHypervisorPreflight(t *testing.T) {
@@ -16,6 +16,19 @@ func TestExecutionFailureNamesWindowsHypervisorPreflight(t *testing.T) {
 		message := executionFailure("准备 Ubuntu 22.04 镜像", errors.New("exit status 1"), output).Error()
 		if !strings.Contains(message, "Windows 虚拟化尚未就绪") || !strings.Contains(message, "Windows Hypervisor Platform") || strings.Contains(message, "可识别") {
 			t.Fatalf("%q -> %q", line, message)
+		}
+	}
+}
+
+func TestExecutionFailureNamesHypervisorLaunchType(t *testing.T) {
+	for _, c := range []struct{ line, reason, next string }{
+		{host.HypervisorLaunchOff + "\n" + host.HypervisorLaunchHint, "hypervisorlaunchtype 为 Off", "bcdedit /set hypervisorlaunchtype auto"},
+		{host.HypervisorLaunchUnchecked + "\n" + host.HypervisorLaunchHint, "未能确认", "bcdedit /enum"},
+	} {
+		output := "Starting agent-vm setup...\n" + c.line + "\n检测结果：WHvGetCapability HRESULT 0x00000000，written=4，present=0\n"
+		message := executionFailure("准备 Debian 13 镜像", errors.New("exit status 1"), output).Error()
+		if !strings.Contains(message, c.reason) || !strings.Contains(message, c.next) || strings.Contains(message, "可识别") {
+			t.Fatalf("%q -> %q", c.line, message)
 		}
 	}
 }

@@ -43,6 +43,49 @@ import { DiagnosticSettings } from "./diagnostics.jsx";
 import { AccountSettings } from "./account";
 import { AboutSettings } from "./about-settings";
 import { useTranslation } from "./interface-language.mjs";
+
+function ExitIPDetails({ location, checked, tr }) {
+  const { network, ip_classification: classification } = location;
+  const proxyLabel = {
+    VPN: "VPN",
+    TOR: "Tor",
+    DCH: tr("数据中心"),
+    RES: tr("住宅代理"),
+  }[classification?.proxy_type] ?? classification?.proxy_type;
+  const usageLabel = classification?.usage_type === "DCH"
+    ? tr("数据中心")
+    : classification?.usage_type;
+  const types = [...new Set([proxyLabel, usageLabel].filter(Boolean))].join(" · ");
+  const networkFields = [
+    network?.asn && `AS${network.asn}`,
+    network?.organization,
+    network?.isp !== network?.organization && network?.isp,
+  ].filter(Boolean);
+  const classificationFields = [
+    types || tr("未知"),
+    classification?.country_code,
+    classification?.asn && `AS${classification.asn}`,
+    classification?.organization,
+    classification?.isp !== classification?.organization && classification?.isp,
+    classification?.source,
+  ].filter(Boolean);
+  return (
+    <>
+      {networkFields.length > 0 && (
+        <small className="settings-exit-meta" title={network.source}>
+          {networkFields.join(" · ")}
+        </small>
+      )}
+      {checked && (
+        <small className="settings-exit-meta">
+          <span>{tr("IP 属性")}</span>
+          <span>{classificationFields.join(" · ")}</span>
+        </small>
+      )}
+    </>
+  );
+}
+
 const sectionGroups = [
   [
     ["account", "账户", UserRound],
@@ -334,6 +377,13 @@ export function SettingsPanel({
                           </>
                         ) : tr("通过当前节点查询 IP 和位置")}
                       </small>
+                      {currentLoc && (
+                        <ExitIPDetails
+                          location={currentLoc}
+                          checked={Boolean(probe) && !probeFailed && !probing}
+                          tr={tr}
+                        />
+                      )}
                     </div>
                     <div className="settings-row-control">
                       <button
@@ -724,18 +774,32 @@ export function SettingsPanel({
                 </div>
                 <h4>{tr("键盘习惯")}</h4>
                 <div className="choice-list choice-list--grid">
-                  {[
-                    [
-                      "mac",
-                      "Mac 快捷键",
-                      "使用 ⌘ 操作网页和编辑器。Linux 客机使用对应的 Ctrl 快捷键。",
-                    ],
-                    [
-                      "native",
-                      "客机原生快捷键",
-                      "按客机系统的习惯使用 Control、Command 和其他组合键。",
-                    ],
-                  ].map(([value, title, help]) => (
+                  {(usesControl
+                    ? [
+                        [
+                          "native",
+                          "客机原生快捷键",
+                          "按客机系统的习惯使用 Control、Command 和其他组合键。",
+                        ],
+                        [
+                          "mac",
+                          "Mac 快捷键",
+                          "使用 ⌘ 操作网页和编辑器。Linux 客机使用对应的 Ctrl 快捷键。",
+                        ],
+                      ]
+                    : [
+                        [
+                          "mac",
+                          "Mac 快捷键",
+                          "使用 ⌘ 操作网页和编辑器。Linux 客机使用对应的 Ctrl 快捷键。",
+                        ],
+                        [
+                          "native",
+                          "客机原生快捷键",
+                          "按客机系统的习惯使用 Control、Command 和其他组合键。",
+                        ],
+                      ]
+                  ).map(([value, title, help]) => (
                     <label
                       className={`choice ${(isRemoteClient() ? localKeyboard : draft.keyboard) === value ? "checked" : ""}`}
                       key={value}

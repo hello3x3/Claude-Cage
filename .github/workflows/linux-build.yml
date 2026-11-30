@@ -83,6 +83,8 @@ jobs:
           node scripts/check-version.mjs
           bash scripts/build-linux.sh
           bash scripts/package-linux.sh --skip-build
+          version=$(cat VERSION)
+          node scripts/package-size-report.mjs _output/linux-amd64/app --title "Linux amd64 application" --package "_output/releases/$version/linux/Cage-$version-linux-amd64.deb"
           npm test --prefix ui
           npm run --prefix ui lint
           node --test internal/cage/browser-clipboard.test.mjs internal/cage/browser-visibility.test.mjs internal/cage/native-input.test.mjs internal/cage/display-density.test.mjs internal/cage/browser-wheel.test.mjs internal/cage/browser-extensions.test.mjs
@@ -99,12 +101,14 @@ jobs:
           # leak into ordinary-user tests, including tests that isolate HOME.
           runuser -u cage -- uv python install 3.11
           runuser -u cage -- go test ./internal/... ./cmd/...
+          runuser -u cage -- node scripts/test-proxy-core.mjs _output/linux-deps/mihomo
           runuser -u cage -- go vet ./internal/managedproxy ./internal/workbench ./cmd/cage
           runuser -u cage -- uv run --no-project --python 3.11 internal/cage/desktop-downloads.test.py
           runuser -u cage -- uv run --no-project --python 3.11 internal/cage/desktop-history.test.py
           runuser -u cage -- uv run --no-project --python 3.11 internal/cage/display-governor.test.py
           runuser -u cage -- uv run --no-project --python 3.11 internal/cage/shared-clipboard.test.py
           runuser -u cage -- uv run --no-project --python 3.11 internal/workbench/cache_maintenance_test.py
+          runuser -u cage -- uv run --no-project --python 3.11 scripts/bench-guest-probe.test.py
           runuser -u cage -- unshare -Urn uv run --offline --no-project --python 3.11 internal/workbench/account_relay_test.py
       - name: Install, render native workbench, reinstall and remove
         run: |
