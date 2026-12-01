@@ -9,29 +9,34 @@ concurrency:
   group: fork-release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  RELEASE_CI_FILTER: >-
+    [.[].workflow_runs[] | select(.head_repository.full_name == env.GITHUB_REPOSITORY and
+      .path == ".github/workflows/ci.yml" and .head_sha == env.SOURCE_SHA and
+      ((.event == "push" and .head_branch == "rfc1918-tcp") or
+       (.event == "workflow_dispatch" and .head_branch == env.RELEASE_TAG)))]
+
 jobs:
-  candidate:
+  source:
     # A branch commit titled "Retry fork release vX.Y.Z" republishes the
     # existing tag with corrected publishing tools and the original CI assets.
     if: >-
       github.repository == 'hello3x3/Claude-Cage' && !github.event.deleted &&
       (github.ref_type == 'tag' || startsWith(github.event.head_commit.message, 'Retry fork release v'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 105
+    timeout-minutes: 5
     permissions:
       contents: read
-      actions: read
     outputs:
-      sha: ${{ steps.candidate.outputs.sha }}
-      version: ${{ steps.candidate.outputs.version }}
-      run_id: ${{ steps.candidate.outputs.run_id }}
+      sha: ${{ steps.source.outputs.sha }}
+      version: ${{ steps.source.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Select the successful branch CI run for the tagged commit
-        id: candidate
+      - name: Verify the tag and its commit on the fork branch
+        id: source
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -49,28 +54,80 @@ jobs:
           fi
           comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...rfc1918-tcp?per_page=1" --jq .status)
           [[ "$comparison" == identical || "$comparison" == ahead ]]
-          endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=rfc1918-tcp&event=push&head_sha=$sha&per_page=100"
+          printf 'sha=%s\nversion=%s\n' "$sha" "$version" >> "$GITHUB_OUTPUT"
+
+  dispatch:
+    needs: source
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Start CI on the existing tag if the explicit release retry has no matching build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: v${{ needs.source.outputs.version }}
+          SOURCE_SHA: ${{ needs.source.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          workflow="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml"
+          runs=$(gh api --paginate --slurp "$workflow/runs?head_sha=$SOURCE_SHA&per_page=100" | jq -c "$RELEASE_CI_FILTER")
+          if [[ "$runs" != '[]' ]]; then
+            echo "A CI run for $SOURCE_SHA already exists."
+            exit 0
+          fi
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)
+          [[ "$sha" == "$SOURCE_SHA" ]]
+          gh api --method POST "$workflow/dispatches" -f "ref=$RELEASE_TAG"
+
+  candidate:
+    needs: [source, dispatch]
+    if: >-
+      !cancelled() && needs.source.result == 'success' &&
+      (needs.dispatch.result == 'success' || needs.dispatch.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    permissions:
+      actions: read
+    outputs:
+      sha: ${{ needs.source.outputs.sha }}
+      version: ${{ needs.source.outputs.version }}
+      run_id: ${{ steps.candidate.outputs.run_id }}
+    steps:
+      - name: Wait for successful CI on the tagged commit
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: v${{ needs.source.outputs.version }}
+          SOURCE_SHA: ${{ needs.source.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SOURCE_SHA&per_page=100"
           for attempt in {1..100}; do
-            runs=$(gh api "$endpoint" | jq -c --arg sha "$sha" --arg repo "$GITHUB_REPOSITORY" '
-              [.workflow_runs[] | select(.head_sha == $sha and .head_repository.full_name == $repo and
-                .path == ".github/workflows/ci.yml" and .event == "push" and .head_branch == "rfc1918-tcp")]')
+            runs=$(gh api --paginate --slurp "$endpoint" | jq -c "$RELEASE_CI_FILTER")
             run_id=$(jq -r '[.[] | select(.conclusion == "success")] | max_by(.id) | .id // empty' <<< "$runs")
             if [[ -n "$run_id" ]]; then
-              echo "Using successful CI run $run_id for $sha"
-              printf 'run_id=%s\nsha=%s\nversion=%s\n' "$run_id" "$sha" "$version" >> "$GITHUB_OUTPUT"
+              echo "Using successful CI run $run_id for $SOURCE_SHA"
+              echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             if jq -e 'length > 0 and all(.[]; .status == "completed")' <<< "$runs" >/dev/null; then
-              echo "::error::Branch CI failed for $sha."
+              url=$(jq -r 'max_by(.id).html_url' <<< "$runs")
+              echo "::error::CI did not succeed for $SOURCE_SHA. Review and rerun $url"
               exit 1
             fi
             if [[ "$attempt" != 100 ]]; then sleep 60; fi
           done
-          echo "::error::No successful branch CI run for $sha. Rerun this workflow after branch CI succeeds."
+          echo "::error::No successful CI run for $SOURCE_SHA. Check https://github.com/$GITHUB_REPOSITORY/actions/workflows/ci.yml"
           exit 1
 
   publish:
     needs: candidate
+    if: ${{ !cancelled() && needs.candidate.result == 'success' }}
     concurrency:
       group: fork-publish-${{ needs.candidate.outputs.version }}
       cancel-in-progress: false
