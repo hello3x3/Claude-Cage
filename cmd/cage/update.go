@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/appupdate"
+	"github.com/Lee-xeo/Claude-Cage/internal/appupdate/catalog"
 	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 	"golang.org/x/term"
 )
@@ -42,6 +43,14 @@ func runHostUpdate(ctx context.Context, config string, opts hostUpdateOptions, s
 		return nil
 	}
 	fmt.Fprintf(stdout, "Cage %s 可升级到 %s。\n", release.CurrentVersion, release.LatestVersion)
+	if release.Phase == "manual" {
+		instructions := fmt.Sprintf("请从发布页手动安装此版本的 Windows 安装包。 https://github.com/%s/releases/tag/v%s", catalog.Repository, release.LatestVersion)
+		if !opts.check {
+			return errors.New(instructions)
+		}
+		fmt.Fprintln(stdout, instructions)
+		return nil
+	}
 	if opts.check {
 		return nil
 	}

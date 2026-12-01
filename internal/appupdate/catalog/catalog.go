@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/url"
 	"strings"
+	"unicode"
 
 	"golang.org/x/mod/semver"
 )
@@ -34,6 +36,8 @@ type Candidate struct {
 	Version   string `json:"version"`
 	Archive   Asset  `json:"archive"`
 	Checksums Asset  `json:"checksums"`
+	// ManualOnly offers the release page and never authorizes an in-app install.
+	ManualOnly bool `json:"-"`
 }
 
 func archiveName(version, goos, goarch string) (string, error) {
@@ -75,32 +79,72 @@ func Select(releases []Release, current, goos, goarch string) (*Candidate, error
 		if best != nil && semver.Compare(r.Tag, "v"+best.Version) <= 0 {
 			continue
 		}
-		c := Candidate{Version: v}
 		name, _ := archiveName(v, goos, goarch)
-		for _, a := range r.Assets {
-			if a.State != "uploaded" {
-				continue
-			}
-			if a.Name == name && a.Size > 0 && a.Size <= MaxArchive {
-				c.Archive = a
-			}
-			if a.Name == "SHA256SUMS" && a.Size > 0 && a.Size <= 64<<10 {
-				c.Checksums = a
-			}
+		if c := r.candidate(v, name, goos == "windows"); c != nil {
+			best = c
 		}
-		if c.Archive.URL == "" {
-			continue
-		}
-		base := "https://github.com/" + Repository + "/releases/download/" + r.Tag + "/"
-		if c.Archive.URL != base+name || (c.Checksums.URL != "" && c.Checksums.URL != base+"SHA256SUMS") {
-			continue
-		}
-		if c.Archive.Digest == "" && c.Checksums.URL == "" {
-			continue
-		}
-		best = &c
 	}
 	return best, nil
+}
+
+func (r Release) candidate(version, name string, windows bool) *Candidate {
+	c := Candidate{Version: version}
+	base := "https://github.com/" + Repository + "/releases/download/" + r.Tag + "/"
+	setupPrefix := strings.TrimSuffix(name, ".exe")
+	var withDigest Asset
+	for _, a := range r.Assets {
+		if a.State != "uploaded" || a.Size <= 0 || a.Size > MaxArchive {
+			continue
+		}
+		if a.Name == "SHA256SUMS" {
+			if a.Size <= 64<<10 {
+				c.Checksums = a
+			}
+			continue
+		}
+		if a.Name == name {
+			if a.URL != base+name {
+				continue
+			}
+		} else if !windows || !windowsSetupVariant(a, setupPrefix, base) {
+			continue
+		}
+		c.Archive = preferredArchive(c.Archive, a, name)
+		if a.Digest != "" {
+			withDigest = preferredArchive(withDigest, a, name)
+		}
+	}
+	if c.Checksums.URL == "" {
+		c.Archive = withDigest
+	} else if c.Checksums.URL != base+"SHA256SUMS" {
+		return nil
+	}
+	if c.Archive.Name == "" {
+		return nil
+	}
+	c.ManualOnly = c.Archive.Name != name
+	return &c
+}
+
+func windowsSetupVariant(a Asset, prefix, base string) bool {
+	if !strings.HasPrefix(a.Name, prefix) || !strings.HasSuffix(a.Name, ".exe") ||
+		strings.ContainsAny(a.Name, `/\?:*<>"|`) || strings.IndexFunc(a.Name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+		return false
+	}
+	segment, ok := strings.CutPrefix(a.URL, base)
+	if !ok || strings.ContainsAny(segment, `/\?#`) {
+		return false
+	}
+	filename, err := url.PathUnescape(segment)
+	return err == nil && filename == a.Name
+}
+
+// Prefer the standard archive, then choose variants by name regardless of upload order.
+func preferredArchive(best, next Asset, standard string) Asset {
+	if best.Name == "" || next.Name == standard || (best.Name != standard && next.Name < best.Name) {
+		return next
+	}
+	return best
 }
 
 func DigestValue(raw string) (string, error) {

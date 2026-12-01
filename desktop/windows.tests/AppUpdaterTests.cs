@@ -21,7 +21,7 @@ internal static class AppUpdaterTests
             return true;
         }
         Console.WriteLine(JsonSerializer.Serialize(new {
-            phase = operation == "download" && phase != "current" ? "failed" : phase,
+            phase = operation == "download" && phase is not ("current" or "manual") ? "failed" : phase,
             latestVersion = "99.0.0", message = "fixture response",
             retryAt = phase == "failed" ? DateTimeOffset.UtcNow.AddHours(1).ToString("O") : "",
         }));
@@ -100,6 +100,14 @@ internal static class AppUpdaterTests
                 Check(state.GetValueOrDefault("officialUpgrade") as bool? != true, "manual update must not advertise officialUpgrade");
                 Check(!phases.Contains("available") && !phases.Contains("downloading"), "unsigned build exposed automatic installation");
                 Check((state["message"] as string)?.Contains("官方发布页") == true, "manual update omitted release guidance");
+
+                var manualRelease = await Exercise(operation, "manual", unsigned, operation == "check" ? "check" : "download", () => true);
+                Check(manualRelease["phase"] as string == "manual" && manualRelease["latestVersion"] as string == "99.0.0",
+                    "manual-only release did not expose the newer version");
+                Check(manualRelease["message"] as string == "fixture response" && manualRelease.GetValueOrDefault("officialUpgrade") as bool? != true,
+                    "manual-only release lost its guidance or advertised a signed upgrade");
+                Check(!phases.Any(phase => phase is "downloading" or "verifying" or "ready" or "installing"),
+                    "manual-only release entered the automatic install flow");
             }
             var untrusted = await Exercise("install", "available", () => throw new CryptographicException("untrusted"), "check");
             Check(untrusted["phase"] as string == "manual", "unverifiable signer allowed a download");
@@ -129,6 +137,8 @@ internal static class AppUpdaterTests
             }
             Check(await TerminalPhase("available", () => throw new CryptographicException("untrusted"), 0) == "manual" &&
                 File.ReadAllText(requests) == "check\n", "manual CLI path downloaded an untrusted package");
+            Check(await TerminalPhase("manual", () => "fixture-publisher", 0) == "manual",
+                "CLI attempted to install a manual-only release");
             Check(await TerminalPhase("current", () => "fixture-publisher", 0) == "current" &&
                 File.ReadAllText(requests) == "download\n", "cold CLI did not finish when already current");
             Check(await TerminalPhase("failed", () => "fixture-publisher", 1) == "failed", "CLI lost a backend failure");

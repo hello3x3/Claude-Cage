@@ -20,6 +20,20 @@ import (
 func fixtureRelease(v string, pre bool) release {
 	return release{Tag: "v" + v, Prerelease: pre, Assets: []asset{{Name: "Cage-" + v + "-macos-arm64.dmg", URL: "https://github.com/" + repository + "/releases/download/v" + v + "/Cage-" + v + "-macos-arm64.dmg", Size: 3, Digest: "sha256:" + strings.Repeat("a", 64), State: "uploaded"}}}
 }
+
+func TestManualReleaseHasNoDownload(t *testing.T) {
+	r := &candidate{Version: "0.2.3", ManualOnly: true}
+	s := releaseState("0.2.2", r)
+	if s.Phase != "manual" || s.LatestVersion != "0.2.3" || s.selected != nil {
+		t.Fatalf("manual update: %+v", s)
+	}
+	r.ManualOnly = false
+	s = releaseState("0.2.2", r)
+	if s.Phase != "available" || s.selected != r {
+		t.Fatalf("installable update: %+v", s)
+	}
+}
+
 func TestReleaseSelectionPreservesChannelsAndNumericPrereleases(t *testing.T) {
 	rs := []release{fixtureRelease("0.2.0-alpha.9", true), fixtureRelease("0.2.0-alpha.10", true), fixtureRelease("0.1.0", false)}
 	c, err := catalog.Select(rs, "0.2.0-alpha.1", "darwin", "arm64")

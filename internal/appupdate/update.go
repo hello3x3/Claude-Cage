@@ -60,7 +60,8 @@ type State struct {
 	RetryAt        string `json:"retryAt"`
 	ArchivePath    string `json:"archivePath,omitempty"`
 	SHA256         string `json:"sha256,omitempty"`
-	selected       *candidate // original catalog entry, never accepted from JSON or flags
+
+	selected *candidate // installable catalog entry, never accepted from JSON or flags
 }
 
 // Check uses the same release channel and transport as the native updaters.
@@ -68,26 +69,35 @@ type State struct {
 func Check(ctx context.Context, configPath string) (State, error) {
 	client := updateClient(configPath)
 	defer client.CloseIdleConnections()
-	state, selected, err := checkRelease(ctx, client)
-	state.selected = selected
-	return state, err
+	return checkRelease(ctx, client)
 }
 
-func checkRelease(ctx context.Context, client *http.Client) (State, *candidate, error) {
+func checkRelease(ctx context.Context, client *http.Client) (State, error) {
 	metadata, cancel := context.WithTimeout(ctx, metadataTimeout)
 	defer cancel()
-	state := State{CurrentVersion: version.Version}
 	release, err := findRelease(metadata, client, version.Version)
 	if err != nil {
+		state := State{CurrentVersion: version.Version}
 		state.fail(err)
-		return state, nil, err
+		return state, err
 	}
+	return releaseState(version.Version, release), nil
+}
+
+func releaseState(current string, release *candidate) State {
+	state := State{CurrentVersion: current}
 	if release == nil {
 		state.Phase, state.Message = "current", "已是当前更新通道的最新版本"
-	} else {
-		state.Phase, state.LatestVersion, state.Message = "available", release.Version, "发现新版本，可下载更新"
+		return state
 	}
-	return state, release, nil
+	state.LatestVersion = release.Version
+	if release.ManualOnly {
+		state.Phase, state.Message = "manual", "仅手动更新"
+		return state
+	}
+	state.Phase, state.Message = "available", "发现新版本，可下载更新"
+	state.selected = release
+	return state
 }
 
 type proxyUnavailableError struct{ message string }
@@ -121,13 +131,12 @@ func Run(configPath string, args []string, output io.Writer) int {
 	defer client.CloseIdleConnections()
 	state.Phase, state.Message = "checking", "正在检查更新"
 	emit()
-	var c *candidate
 	var err error
-	state, c, err = checkRelease(ctx, client)
+	state, err = checkRelease(ctx, client)
 	if err != nil {
 		return fail(err)
 	}
-	if c == nil || args[0] == "check" {
+	if state.selected == nil || args[0] == "check" {
 		emit()
 		return 0
 	}
@@ -138,7 +147,7 @@ func Run(configPath string, args []string, output io.Writer) int {
 	if runtime.GOOS == "windows" {
 		localName = "Cage-setup.exe"
 	}
-	state, err = fetchArchive(ctx, client, configPath, *c, localName, state, func(next State) { _ = enc.Encode(next) })
+	state, err = fetchArchive(ctx, client, configPath, *state.selected, localName, state, func(next State) { _ = enc.Encode(next) })
 	if err != nil {
 		return fail(err)
 	}

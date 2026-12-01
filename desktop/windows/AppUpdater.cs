@@ -112,7 +112,7 @@ internal sealed class AppUpdater : IDisposable
             Change("manual", "当前 Windows 程序未签名或签名无法验证，请从官方发布页下载安装包，退出 Cage 后安装到原位置；配置、凭据、项目和虚拟机磁盘会保留。");
         else
         {
-            state["officialUpgrade"] = record.Text("phase") != "current" && unsignedSource;
+            state["officialUpgrade"] = record.Text("phase") is not ("current" or "manual") && unsignedSource;
             Publish();
         }
     }
@@ -250,14 +250,14 @@ internal sealed class AppUpdater : IDisposable
                 // handoff. A terminal result from the downloader also needs a clean exit.
                 var phase = last.Text("phase");
                 if (phase is "checking" or "downloading" or "downloaded") PublishDownloadState(last, publisher, unsignedSource);
-                else if (phase is not ("current" or "available" or "waiting" or "failed"))
+                else if (phase is not ("current" or "available" or "manual" or "waiting" or "failed"))
                     throw new IOException("下载程序返回了无法识别的更新状态");
             }
             await process.WaitForExitAsync(token); await errors;
             if (process.ExitCode != 0) throw new IOException(last.ValueKind == JsonValueKind.Object && last.Text("message") is { Length: > 0 } error ? error : "更新请求未完成");
             if (last.ValueKind != JsonValueKind.Object) throw new IOException("更新检查未返回完整结果，请重试");
             var result = last.Text("phase");
-            if (result is "current" or "waiting" or "failed" || (result == "available" && (checkOnly || publisher == null)))
+            if (result is "current" or "manual" or "waiting" or "failed" || (result == "available" && (checkOnly || publisher == null)))
             {
                 PublishDownloadState(last, publisher, unsignedSource);
                 return;
