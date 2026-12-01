@@ -68,6 +68,10 @@ jobs:
       retry_run_id: ${{ steps.build.outputs.retry_run_id }}
       retry_attempt: ${{ steps.build.outputs.retry_attempt }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Start missing CI or retry failed jobs for the existing tag
         id: build
         env:
@@ -98,6 +102,8 @@ jobs:
             exit 1
           fi
           read -r run_id attempt <<< "$retry"
+          timeout 90s python3 scripts/report-fork-ci-failure.py "$run_id" "$((attempt - 1))" ||
+            echo "::notice::Previous CI attempt diagnostics unavailable"
           gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/rerun-failed-jobs"
           printf 'retry_run_id=%s\nretry_attempt=%s\n' "$run_id" "$attempt" >> "$GITHUB_OUTPUT"
 
