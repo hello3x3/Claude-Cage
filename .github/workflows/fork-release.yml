@@ -64,8 +64,12 @@ jobs:
     permissions:
       actions: write
       contents: read
+    outputs:
+      retry_run_id: ${{ steps.build.outputs.retry_run_id }}
+      retry_attempt: ${{ steps.build.outputs.retry_attempt }}
     steps:
-      - name: Start CI on the existing tag if the explicit release retry has no matching build
+      - name: Start missing CI or retry failed jobs for the existing tag
+        id: build
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: v${{ needs.source.outputs.version }}
@@ -75,13 +79,27 @@ jobs:
           set -euo pipefail
           workflow="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml"
           runs=$(gh api --paginate --slurp "$workflow/runs?head_sha=$SOURCE_SHA&per_page=100" | jq -c "$RELEASE_CI_FILTER")
-          if [[ "$runs" != '[]' ]]; then
-            echo "A CI run for $SOURCE_SHA already exists."
+          if jq -e 'any(.[]; .conclusion == "success" or .status != "completed")' <<< "$runs" >/dev/null; then
+            echo "CI for $SOURCE_SHA already succeeded or is still running."
             exit 0
           fi
           sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)
           [[ "$sha" == "$SOURCE_SHA" ]]
-          gh api --method POST "$workflow/dispatches" -f "ref=$RELEASE_TAG"
+          if [[ "$runs" == '[]' ]]; then
+            gh api --method POST "$workflow/dispatches" -f "ref=$RELEASE_TAG"
+            exit 0
+          fi
+          # Each explicit release retry can start one new attempt of the same run.
+          retry=$(jq -r 'max_by(.id) | select((.conclusion == "failure" or .conclusion == "timed_out")
+            and .run_attempt >= 1) | [.id, (.run_attempt + 1)] | @tsv' <<< "$runs")
+          if [[ -z "$retry" ]]; then
+            url=$(jq -r 'max_by(.id).html_url' <<< "$runs")
+            echo "::error::CI needs manual review before another attempt: $url"
+            exit 1
+          fi
+          read -r run_id attempt <<< "$retry"
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/rerun-failed-jobs"
+          printf 'retry_run_id=%s\nretry_attempt=%s\n' "$run_id" "$attempt" >> "$GITHUB_OUTPUT"
 
   candidate:
     needs: [source, dispatch]
@@ -103,12 +121,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: v${{ needs.source.outputs.version }}
           SOURCE_SHA: ${{ needs.source.outputs.sha }}
+          RETRY_RUN_ID: ${{ needs.dispatch.outputs.retry_run_id }}
+          RETRY_ATTEMPT: ${{ needs.dispatch.outputs.retry_attempt }}
         shell: bash
         run: |
           set -euo pipefail
           endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SOURCE_SHA&per_page=100"
           for attempt in {1..100}; do
             runs=$(gh api --paginate --slurp "$endpoint" | jq -c "$RELEASE_CI_FILTER")
+            if [[ -n "$RETRY_RUN_ID" ]]; then
+              # GitHub may briefly return the completed previous attempt.
+              runs=$(jq -c --argjson id "$RETRY_RUN_ID" --argjson attempt "$RETRY_ATTEMPT" \
+                '[.[] | select(.id == $id and .run_attempt >= $attempt)]' <<< "$runs")
+            fi
             run_id=$(jq -r '[.[] | select(.conclusion == "success")] | max_by(.id) | .id // empty' <<< "$runs")
             if [[ -n "$run_id" ]]; then
               echo "Using successful CI run $run_id for $SOURCE_SHA"
