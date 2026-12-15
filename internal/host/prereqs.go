@@ -38,6 +38,9 @@ func qemuBinaryFor(goarch, manager string) (bin, install string) {
 	case "dnf":
 		return bin, "sudo dnf install " + rpm + " qemu-img"
 	case "apt-get":
+		if goarch == "arm64" {
+			return bin, "sudo apt-get install " + deb + " qemu-utils qemu-efi-aarch64 ipxe-qemu"
+		}
 		return bin, "sudo apt-get install " + deb + " qemu-utils"
 	}
 	return bin, "your distribution's QEMU package (with Nix, 'nix run github:sylvinus/agent-vm' brings its own)"

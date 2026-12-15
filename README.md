@@ -74,8 +74,10 @@ Claude Cage 在一个小型的 Debian 13 环境里运行官方 Claude Code 和 C
 把这句话发给你的 agent（codex，dsh，workbuddy，反正不会是 claude code😁）
 
 ```markdown
-帮我拉取 https://github.com/Lee-xeo/Claude-Cage 的最新源码，打包安装，将我导出的上游节点配置 [文件路径] 导入 Cage。如果使用代理链，请依次配置中转节点和出口节点。验证公网出口 IP 为 [预期 IP]。全过程你盯着，有问题直接修复，且有必要的话顺手给项目提交 issue 帮助他们优化兼容性。
+请按 https://claude-cage.com/agent.md 帮我安装并配置 Cage。先在本平台默认位置查找已安装的 Cage CLI，运行 `agent capabilities` 并核对返回 JSON 中的 protocol 和 operations；没有可用 CLI 时，用官方 Release 安装包（校验 SHA256SUMS）安装或升级，然后再次探测。从源码构建前先征得我的同意。将我导出的上游节点配置 [文件路径] 导入 Cage。如果使用代理链，请依次配置中转节点和出口节点。验证公网出口 IP 为 [预期 IP]。保留现有账户、项目和虚拟机数据。需要系统授权或想给项目提交 issue 时先问我；遇到问题时告诉我原因和建议的处理方式。
 ```
+
+`cage agent` 在 v0.1.7 系列引入，具体支持哪些操作以 `agent capabilities` 的返回为准。源码构建只作为备选方案。 [Agent 使用指南](docs/guide/agent.md)
 
 Clash/Mihomo 或 sing-box 在本机监听的地址（如 `127.0.0.1:7890`）不能用作上游节点。 [迁移已有代理链](docs/guide/network.md#把原客户端的代理链迁到-cage)
 
@@ -83,7 +85,7 @@ Clash/Mihomo 或 sing-box 在本机监听的地址（如 `127.0.0.1:7890`）不�
 
 ## 下载与安装
 
-Cage 支持 macOS、Windows 和 Linux：macOS 14+ 的 Apple Silicon Mac 与 Intel Mac、Windows 10 22H2 / 11 x64，以及 Debian 12 / Ubuntu 22.04 / 24.04 x86_64。Windows ARM64 和 Linux ARM64 暂不支持。 [macOS](docs/getting-started.md) · [Windows](docs/windows.md) · [Linux](docs/linux.md)。
+Cage 支持 macOS、Windows 和 Linux：macOS 14+ 的 Apple Silicon Mac 与 Intel Mac、Windows 10 22H2 / 11 x64，以及 Debian 12 / Ubuntu 22.04 / 24.04 x86_64。Ubuntu 24.04 ARM64 可按 Linux 指南从源码构建桌面包。Windows ARM64 暂不支持。 [macOS](docs/getting-started.md) · [Windows](docs/windows.md) · [Linux](docs/linux.md)。
 
 1. 打开[项目主页](https://claude-cage.com/#download)，点击“下载应用”并选择平台。
 2. macOS：打开安装包，将 **Cage** 拖入 **Applications（应用程序）**，再从“应用程序”启动。Windows：[安装说明](docs/windows.md#安装并开始工作) · Linux：[安装说明](docs/linux.md#安装并开始工作)。
@@ -117,7 +119,7 @@ macOS 和已签名 Windows 版本支持通过所选代理更新；Windows 未签
 
 - 共享项目中的修改和删除直接影响本机原文件，包括 Git 操作。请使用版本控制或备份，并核对提交结果。
 - 同一份 Cage 配置中的项目共用同一个 Debian 环境及其中的工具、账户与文件系统，项目之间没有独立隔离。
-- 默认公网出站支持 IPv4 TCP，DNS 通过同一代理；公网 UDP、IPv6、ICMP 及主机和局域网直连受限。主动启用 Tailscale 后，可按私网权限连接设备。
+- 默认公网出站支持 IPv4 TCP，DNS 通过同一代理；公网 UDP、IPv6、ICMP 受限。本定制版默认允许环境经宿主机直连 RFC1918 内网 TCP（见[内网 TCP](docs/guide/network.md)），主机自身地址仍被拒绝。主动启用 Tailscale 后，可按私网权限连接设备。
 - 网络检查展示当前配置和采样证据，无法保证账户不会受到平台限制，也不能代替完整的虚拟化安全审计。
 
 详细机制见[网络与数据边界](docs/getting-started.md#网络与数据边界)。

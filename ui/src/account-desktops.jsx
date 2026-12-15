@@ -2,6 +2,7 @@ import React, { useRef, useState, useEffect, useCallback, forwardRef, useImperat
 import {
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Monitor,
   Columns2,
   Pencil,
@@ -9,6 +10,7 @@ import {
   Plus,
   RefreshCw,
   Trash2,
+  X,
 } from "lucide-react";
 import RFB from "../.generated/novnc/core/rfb.js";
 import { InlineSelect } from "./inline-select";
@@ -22,23 +24,34 @@ import { commitDesktopText } from "./desktop-text-input.mjs";
 import { desktopInputChannel } from "./desktop-input-channel.mjs";
 import { installRemoteInput } from "./remote-input";
 import { guestKeys } from "./guest-keys.mjs";
-import { followDisplaySize } from "./remote-display.mjs";
-import { isRemoteClient, runtimeSocketURL } from "./client-context.mjs";
+import { followDisplaySize, limitDisplayHandshake } from "./remote-display.mjs";
+import { clientStorageKey, isRemoteClient, runtimeSocketURL } from "./client-context.mjs";
 import { translate, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import {
+  activeDesktopPaneID,
+  addDesktopBeside,
   canDeleteDesktop,
   desktopClipboardState,
   desktopMergeNoticeTarget,
   desktopTitle as title,
+  desktopToolbarStorageKey,
   flatDesktopTooltip,
   hasDefaultDesktop,
   isMultiDesktopMode,
+  pasteActiveDesktopPane,
+  readDesktopToolbarCollapsed,
   reconcileAccountDesktopPanes,
+  removeDesktopPane,
+  saveDesktopToolbarCollapsed,
   soleDesktopInstance,
 } from "./account-desktop-state.mjs";
 
 const entry = (id) => "/desktop-instances/" + id;
+const toolbarKey = (id) => desktopToolbarStorageKey(id, clientStorageKey);
+// Focus that lands on a toolbar toggle stays there instead of jumping back
+// into the remote display, like focus in the workbench chrome.
+const keepsFocus = ".chrome, .desktop-toolbar-toggle";
 
 function DesktopAccountLabel({ account }) {
   return <>
@@ -107,6 +120,8 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
   const [pending, setPending] = useState("");
   const lock = useRef(false);
   const generation = useRef(0);
+  const catalogRef = useRef(catalog);
+  catalogRef.current = catalog;
   const panesRef = useRef(panes);
   panesRef.current = panes;
   const visibleRef = useRef(visible);
@@ -132,7 +147,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
       }
       previousDefaultRedirect.current = nextDefaultRedirect;
       setCatalog(next);
-      if (Boolean(visibleRef.current) && panesRef.current.length === 0 && next?.default_removed) {
+      if (Boolean(visibleRef.current) && !panesRef.current.some((pane) => pane.id !== "default") && next?.default_removed) {
         onDefaultRemovedRef.current?.();
         onHideRef.current?.();
       }
@@ -170,10 +185,28 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         setPending(account.id);
       }
       if (action === "start" && account.id === "default") {
-        setPanes([]); onShow(); return true;
+        setPanes((old) => (beside ? addDesktopBeside(old, account, account) : []));
+        onShow();
+        focus(account.id);
+        return true;
       }
       if (action === "start" && panesRef.current.some(p => p.id === account.id) && account.running && !account.browser_only) {
         onShow(); focus(account.id); return true;
+      }
+      const showAccount = (old) => {
+        if (old.some((pane) => pane.id === account.id)) return old;
+        if (!beside) return [account];
+        const currentCatalog = catalogRef.current;
+        const defaultEntry = hasDefaultDesktop(currentCatalog)
+          ? currentCatalog?.instances?.find((item) => item.id === "default") || { id: "default", label: translate("默认 Desktop") }
+          : null;
+        return addDesktopBeside(old, account, defaultEntry);
+      };
+      if (action === "start" && beside && account.running && !account.browser_only) {
+        setPanes(showAccount);
+        onShow();
+        focus(account.id);
+        return true;
       }
       if (action !== "focus") {
         let job = await api(entry(account.id) + "/" + action, {});
@@ -184,15 +217,11 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         if (job.error || job.canceled) throw new Error(translate(job.error || "操作已取消"));
       }
       if (action !== "stop") {
-        setPanes((old) => {
-          if (old.some((pane) => pane.id === account.id)) return old;
-          if (!beside || !old.length) return [account];
-          return [old[0], account];
-        });
+        setPanes(showAccount);
         onShow();
       } else {
         const closingOnly = panesRef.current.length === 1 && panesRef.current[0].id === account.id;
-        setPanes((old) => old.filter((a) => a.id !== account.id));
+        setPanes((old) => removeDesktopPane(old, account.id));
         if (closingOnly) onHide();
       }
       await refresh();
@@ -250,13 +279,15 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         setPending(account.id);
         try {
           await api(entry(account.id), undefined, "DELETE");
+          saveDesktopToolbarCollapsed(toolbarKey(account.id), false);
           if (account.id === "default") {
-            const viewingDefault = Boolean(visibleRef.current) && panesRef.current.length === 0;
+            const hasOtherPanes = panesRef.current.some((pane) => pane.id !== "default");
+            setPanes((old) => removeDesktopPane(old, "default"));
             onDefaultRemovedRef.current?.();
-            if (viewingDefault) onHideRef.current?.();
+            if (Boolean(visibleRef.current) && !hasOtherPanes) onHideRef.current?.();
           } else {
             const closingOnly = panesRef.current.length === 1 && panesRef.current[0].id === account.id;
-            setPanes((old) => old.filter((a) => a.id !== account.id));
+            setPanes((old) => removeDesktopPane(old, account.id));
             if (closingOnly) onHideRef.current?.();
           }
           await refresh();
@@ -278,6 +309,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
     restoreDefault,
     remove,
     refresh,
+    hidePane: (id) => setPanes((old) => removeDesktopPane(old, id)),
     clear: () => setPanes([]),
     expand: () => setExpanded(true),
     toggle: () => {
@@ -299,7 +331,9 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
   const original = instances.find((a) => a.id === "default");
   const defaultEntry = original || { id: "default", label: tr("默认 Desktop") };
   const isDefaultRunning = Boolean(defaultEntry.running || defaultRunning);
-  const defaultSelected = selected && panes.length === 0;
+  const defaultSelected = selected && (!panes.length || panes.some((p) => p.id === "default"));
+  const showDefaultBeside = Boolean(catalog?.supported && panes.length > 0 && !panes.some((p) => p.id === "default"));
+  const hasDefaultActions = showDefaultBeside || (isDefaultRunning && Boolean(onDefaultStop)) || (Boolean(catalog?.supported) && (Boolean(onRename) || showDelete));
   const otherInstances = catalog?.supported ? instances.filter((a) => a.id !== "default") : [];
   useEffect(() => {
     setCreating(false);
@@ -449,8 +483,16 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
                 <DesktopAccountLabel account={defaultEntry} />
                 {pending === "default" || isDefaultRunning ? <span className="account-desktop-status" aria-hidden="true">{pending === "default" ? "…" : "●"}</span> : null}
               </button>
-              {((isDefaultRunning && onDefaultStop) || (catalog?.supported && (onRename || showDelete))) && (
+              {hasDefaultActions && (
                 <div className="terminal-row-actions" role="group" aria-label={tr("{0} 的操作", title(defaultEntry))}>
+                  {showDefaultBeside && (
+                    <DesktopRowAction
+                      label={tr("并排打开")}
+                      icon={Columns2}
+                      disabled={Boolean(pending) || disabled}
+                      onClick={() => model.act(defaultEntry, "start", true)}
+                    />
+                  )}
                   {isDefaultRunning && onDefaultStop && (
                     <DesktopRowAction
                       label={tr("关闭")}
@@ -482,7 +524,7 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
           )}
           {otherInstances.map((a) => {
               const active = selected && panes.some((p) => p.id === a.id);
-              const showBeside = panes.length > 0 && !panes.some((p) => p.id === a.id);
+              const showBeside = (panes.length > 0 || showDefault) && !panes.some((p) => p.id === a.id);
               const hasRowActions = showBeside || a.running || Boolean(onRename) || showDelete;
               return (
                 <div className={`account-desktop-row ${active ? "active" : ""}`} key={a.id}>
@@ -583,6 +625,7 @@ export function DesktopPane({
   heading,
   headerActions,
   showHeader = true,
+  toolbarCollapsible = false,
   inputLabel = "Claude Desktop 输入",
   closeLabel = "关闭实例",
   ready = true,
@@ -595,6 +638,7 @@ export function DesktopPane({
   onStatus,
   onFallback,
   onControl,
+  onExitSplit,
   close,
   busy,
 }) {
@@ -622,13 +666,31 @@ export function DesktopPane({
   const [attempt, retry] = useState(0);
   const failures = useRef(0);
   const sizingRef = useRef(null);
+  const canCollapse = Boolean(showHeader && toolbarCollapsible);
+  const [toolbarCollapsed, setToolbarCollapsed] = useState(() => readDesktopToolbarCollapsed(toolbarKey(account.id)));
+  const collapsed = canCollapse && toolbarCollapsed;
+  const collapseButton = useRef(null);
+  const restoreButton = useRef(null);
+  const toggleFocus = useRef(false);
+  const setCollapsed = (next) => {
+    // Move focus to the opposite toggle only when it was on the one pressed,
+    // so a pointer click does not pull focus out of the remote display.
+    toggleFocus.current = Boolean(document.activeElement?.closest(".desktop-toolbar-toggle"));
+    setToolbarCollapsed(next);
+    saveDesktopToolbarCollapsed(toolbarKey(account.id), next);
+  };
+  useEffect(() => {
+    if (!toggleFocus.current) return;
+    toggleFocus.current = false;
+    (collapsed ? restoreButton : collapseButton).current?.focus();
+  }, [collapsed]);
   useEffect(() => {
     if (!focused) input.current?.deactivate();
   }, [focused]);
   useEffect(() => {
     if (focused && screenVisible && connected) {
       const timer = setTimeout(() => {
-        if (!document.activeElement?.closest(".chrome")) rfb.current?.focus();
+        if (!document.activeElement?.closest(keepsFocus)) rfb.current?.focus();
       }, 80);
       return () => clearTimeout(timer);
     }
@@ -657,7 +719,7 @@ export function DesktopPane({
     onControl(account.id, {
       focus: () => rfb.current?.focus(),
       edit: (action) => (input.current?.focused() ? input.current.edit(action) : false),
-      pasteText: (text) => input.current?.paste(text),
+      pasteText: (text) => Boolean(input.current?.paste(text)),
     });
     return () => onControl(account.id, null);
   }, [account.id, onControl]);
@@ -670,6 +732,7 @@ export function DesktopPane({
       keys,
       channel,
       sizing,
+      clearHandshake,
       reconnectTimer;
     const valid = () => live && current.current.visible;
     setConnected(false);
@@ -691,12 +754,14 @@ export function DesktopPane({
       sizing = undefined;
       sizingRef.current = null;
     };
-    api(path + "/vnc-credentials")
+    const credentials = new AbortController();
+    api(path + "/vnc-credentials", undefined, "GET", {}, { signal: credentials.signal })
       .then(({ password, native_input, display_scale, dynamic_scale }) => {
         if (!live) return;
         client = new RFB(container, runtimeSocketURL(path + "/vnc"), {
           credentials: { password },
         });
+        clearHandshake = limitDisplayHandshake(client);
         rfb.current = client;
         keys = guestKeys(client.sendKey.bind(client));
         client.sendKey = keys.sendKey;
@@ -708,11 +773,15 @@ export function DesktopPane({
         client.focusOnClick = true;
         client.qualityLevel = 8;
         client.compressionLevel = 2;
-        client.addEventListener("connect", () => {
+        client.addEventListener("firstframe", () => {
           if (!live) return;
           failures.current = 0;
           setConnected(true);
           setMessage("");
+        });
+        client.addEventListener("connect", () => {
+          if (!live) return;
+          setMessage("正在连接画面");
           stopSizing();
           // A session started by an earlier version keeps 96 DPI and reports
           // display_scale 1: its pane is sized in CSS pixels as before.
@@ -761,7 +830,7 @@ export function DesktopPane({
                       throw new Error("输入位置已失去焦点，请重新点击输入框");
                     }
                     return result;
-                  })
+                  }, value)
                 : undefined,
               insertText: (text, { committed = false } = {}) => {
                 // A confirmed batch may finish after another pane gains focus.
@@ -796,11 +865,12 @@ export function DesktopPane({
               onFallback: (...args) => current.current.onFallback?.(...args),
             },
           );
-          if (valid() && !document.activeElement?.closest(".chrome")) {
+          if (valid() && !document.activeElement?.closest(keepsFocus)) {
             client.focus();
           }
         });
         client.addEventListener("disconnect", () => {
+          if (!live) return;
           keys?.stop();
           stopSizing();
           input.current?.dispose();
@@ -818,6 +888,7 @@ export function DesktopPane({
       });
     return () => {
       live = false;
+      credentials.abort();
       clearTimeout(reconnectTimer);
       stopSizing();
       input.current?.dispose();
@@ -825,30 +896,69 @@ export function DesktopPane({
       channel?.dispose();
       keys?.stop();
       rfb.current = null;
+      clearHandshake?.();
       client?.disconnect();
     };
   }, [account.id, account.generation, screenVisible, attempt, instancePath, claudeDesktop]);
   return (
     <section
-      className="account-desktop-pane"
+      className={`account-desktop-pane ${collapsed ? "desktop-toolbar-collapsed" : ""}`.trim()}
       id={"desktop-pane-" + account.id}
       aria-label={title(account)}
       data-focused={focused}
       onPointerDownCapture={onFocus}
       onFocusCapture={onFocus}
     >
-      {showHeader && (
-        <header className={headerActions ? "account-browser-header" : undefined}>
+      {showHeader && !collapsed && (
+        <header className={[headerActions && "account-browser-header", canCollapse && "desktop-toolbar-collapsible"].filter(Boolean).join(" ") || undefined}>
           <strong className="account-desktop-title" title={title(account)}>
             {heading ?? <DesktopAccountLabel account={account} />}
           </strong>
           {headerActions}
+          {onExitSplit && (
+            <DesktopRowAction
+              label={tr("退出分屏")}
+              icon={X}
+              disabled={busy}
+              onClick={onExitSplit}
+            />
+          )}
           <button disabled={busy} onClick={close}>
             {tr(closeLabel)}
           </button>
+          {canCollapse && (
+            <button
+              type="button"
+              ref={collapseButton}
+              className="icon-button desktop-toolbar-toggle"
+              aria-label={tr("收起 {0} 的工具栏", title(account))}
+              title={tr("收起 {0} 的工具栏", title(account))}
+              aria-expanded="true"
+              onClick={() => setCollapsed(true)}
+            >
+              <ChevronUp size={16} aria-hidden="true" />
+            </button>
+          )}
         </header>
       )}
+      {/* The screen keeps its place among the children so collapsing never
+          remounts it: the remote session stays connected. */}
       <div className="account-desktop-screen" ref={box} />
+      {collapsed && (
+        <div className="desktop-toolbar-rail">
+          <button
+            type="button"
+            ref={restoreButton}
+            className="icon-button desktop-toolbar-toggle"
+            aria-label={tr("展开 {0} 的工具栏", title(account))}
+            title={tr("展开 {0} 的工具栏", title(account))}
+            aria-expanded="false"
+            onClick={() => setCollapsed(false)}
+          >
+            <ChevronDown size={16} aria-hidden="true" />
+          </button>
+        </div>
+      )}
       {sizeError && !message && (
         <div className="account-desktop-message" role="alert">
           {tr("画面尺寸未能同步，显示比例可能不准确。")}{" "}
@@ -886,45 +996,65 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
     enrollmentID,
     enrollmentAccountID,
     cancelLogin,
+    renderDefault,
+    defaultControl,
+    onActivePane,
   },
   ref,
 ) {
   const tr = useTranslation();
   const [focusedID, setFocusedID] = useState("");
   const [closedChooser, setClosedChooser] = useState("");
+  const [defaultToolbarCollapsed, setDefaultToolbarCollapsed] = useState(() => readDesktopToolbarCollapsed(toolbarKey("default")));
+  const defaultCollapseButton = useRef(null);
+  const defaultRestoreButton = useRef(null);
+  const defaultToggleFocus = useRef(false);
   const desktopUpdating = Boolean(status?.job?.running && status.job.kind === "claude-desktop-update");
   const controls = useRef(new Map());
   const setControl = useCallback((id, control) => {
     if (control) controls.current.set(id, control);
     else controls.current.delete(id);
   }, []);
-  const activePaneID = model.panes.some((pane) => pane.id === focusedID)
-    ? focusedID
-    : (model.panes[model.panes.length - 1]?.id || "");
+  const defaultEntry = model.catalog?.instances?.find((item) => item.id === "default") || { id: "default", label: tr("默认 Desktop") };
+  const panes = model.panes.length ? model.panes : [defaultEntry];
+  const hasDefaultPane = panes.some((pane) => pane.id === "default");
+  const showDefaultHeader = panes.length > 1;
+  const defaultCollapsed = showDefaultHeader && defaultToolbarCollapsed;
+  const setDefaultCollapsed = (next) => {
+    defaultToggleFocus.current = Boolean(document.activeElement?.closest(".desktop-toolbar-toggle"));
+    setDefaultToolbarCollapsed(next);
+    saveDesktopToolbarCollapsed(toolbarKey("default"), next);
+  };
+  useEffect(() => {
+    if (!defaultToggleFocus.current) return;
+    defaultToggleFocus.current = false;
+    (defaultCollapsed ? defaultRestoreButton : defaultCollapseButton).current?.focus();
+  }, [defaultCollapsed]);
+  const activePaneID = activeDesktopPaneID(panes, focusedID);
+  useEffect(() => onActivePane?.(activePaneID), [activePaneID, onActivePane]);
   useImperativeHandle(
     ref,
     () => ({
       edit: (action) => {
-        const target = controls.current.get(activePaneID);
-        if (target?.edit(action)) return true;
-        for (const control of controls.current.values()) {
-          if (control.edit(action)) return true;
-        }
-        return false;
+        const target = activePaneID === "default" ? defaultControl?.current : controls.current.get(activePaneID);
+        return target?.edit(action) || false;
       },
-      pasteText: (text) => {
-        const target = controls.current.get(activePaneID) || controls.current.values().next().value;
-        target?.pasteText(text);
-      },
+      pasteText: (text) => pasteActiveDesktopPane({
+        activePaneID,
+        defaultControl: defaultControl?.current,
+        controls: controls.current,
+        text,
+        onUnavailable: () => onStatus?.(tr("粘贴连接未就绪，请重新连接画面后重试")),
+      }),
     }),
-    [activePaneID],
+    [activePaneID, defaultControl, onStatus, tr],
   );
-  const paneIDs = new Set(model.panes.map((pane) => pane.id));
+  const paneIDs = new Set(model.panes.filter((pane) => pane.id !== "default").map((pane) => pane.id));
   const paneUploads = uploads.filter((item) => item.desktop && paneIDs.has(item.desktop));
   const directoryRequest = paneUploads.find((item) => item.directory && item.id !== closedChooser);
   return (
     <div className="account-desktop-shell">
-      {desktopUpdating && (
+      {desktopUpdating && !hasDefaultPane && (
         <div className="desktop-progress" role="status">
           <RefreshCw size={16} className="spin" />
           {localizeBackendMessage(status.job.message, tr)}
@@ -962,7 +1092,60 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
             }}
           />
         )}
-        {model.panes.map((a) => {
+        {panes.map((a) => {
+          if (a.id === "default") {
+            return (
+              <section
+                key={a.id}
+                id="desktop-pane-default"
+                className={`account-desktop-pane split-default-pane ${defaultCollapsed ? "desktop-toolbar-collapsed" : ""}`.trim()}
+                aria-label={title(a)}
+                data-focused={activePaneID === a.id}
+                onPointerDownCapture={() => setFocusedID(a.id)}
+                onFocusCapture={() => setFocusedID(a.id)}
+              >
+                {showDefaultHeader && !defaultCollapsed && (
+                  <header className="split-default-header desktop-toolbar-collapsible">
+                    <strong className="account-desktop-title" title={title(a)}>
+                      <DesktopAccountLabel account={a} />
+                    </strong>
+                    <DesktopRowAction
+                      label={tr("退出分屏")}
+                      icon={X}
+                      onClick={() => model.hidePane(a.id)}
+                    />
+                    <button
+                      type="button"
+                      ref={defaultCollapseButton}
+                      className="icon-button desktop-toolbar-toggle"
+                      aria-label={tr("收起 {0} 的工具栏", title(a))}
+                      title={tr("收起 {0} 的工具栏", title(a))}
+                      aria-expanded="true"
+                      onClick={() => setDefaultCollapsed(true)}
+                    >
+                      <ChevronUp size={16} aria-hidden="true" />
+                    </button>
+                  </header>
+                )}
+                {renderDefault?.(activePaneID === a.id)}
+                {showDefaultHeader && defaultCollapsed && (
+                  <div className="desktop-toolbar-rail">
+                    <button
+                      type="button"
+                      ref={defaultRestoreButton}
+                      className="icon-button desktop-toolbar-toggle"
+                      aria-label={tr("展开 {0} 的工具栏", title(a))}
+                      title={tr("展开 {0} 的工具栏", title(a))}
+                      aria-expanded="false"
+                      onClick={() => setDefaultCollapsed(false)}
+                    >
+                      <ChevronDown size={16} aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+              </section>
+            );
+          }
           const node = a.proxy_node_id && proxySources.flatMap(source => source.nodes).find(item => item.id === a.proxy_node_id);
           const route = a.proxy_node_id ? node?.name || tr("已绑定节点不可用") : tr("跟随环境出口");
           const blocked = Boolean(a.proxy_node_id && (!node || node.blocked_reason || node.relay_required));
@@ -986,6 +1169,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
                 onClick={() => model.act(a, "start")}>{tr("打开 Desktop")}</button>}
               {enrollmentID && enrollmentAccountID === a.account_id && <button disabled={run} onClick={() => cancelLogin().catch(error => onStatus(error.message))}>{tr("取消授权")}</button>}
             </span> || undefined}
+            toolbarCollapsible={a.number > 0}
             claudeDesktop={!a.browser_only}
             ready={ready && !(desktopUpdating && !a.browser_only)}
             visible={visible}
@@ -997,6 +1181,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
             onStatus={onStatus}
             onFallback={onFallback}
             onControl={setControl}
+            onExitSplit={panes.length > 1 ? () => model.hidePane(a.id) : undefined}
             busy={Boolean(model.pending) || desktopUpdating}
             close={() => model.act(a, "stop")}
           />;

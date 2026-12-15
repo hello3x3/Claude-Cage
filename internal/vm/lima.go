@@ -29,6 +29,7 @@ import (
 	"github.com/lima-vm/lima/v2/pkg/driver/external/server"
 	"github.com/lima-vm/lima/v2/pkg/driverutil"
 	"github.com/lima-vm/lima/v2/pkg/guestidentity"
+	"github.com/lima-vm/lima/v2/pkg/imgutil/nativeimgutil"
 	"github.com/lima-vm/lima/v2/pkg/instance"
 	"github.com/lima-vm/lima/v2/pkg/limatmpl"
 	"github.com/lima-vm/lima/v2/pkg/limatype"
@@ -100,14 +101,25 @@ func UserLimaHome() string {
 	return userLimaHome
 }
 
+// Environ is os.Environ for a program this process starts. WithLimaAt sets
+// LIMA_HOME and CAGE_LOGICAL_LIMA_HOME for a while, under limaHomeMu: the
+// snapshot is taken under it too, so a program started meanwhile never
+// inherits those passing values.
+func Environ() []string {
+	limaHomeMu.Lock()
+	defer limaHomeMu.Unlock()
+	return os.Environ()
+}
+
 // ChildEnv is this process's environment for another agent-vm process. The
 // LIMA_HOME NewLima set is for Lima's packages here only: a child would take
-// it for the user's own and refuse to share it with its VMs.
+// it for the user's own and refuse to share it with its VMs. Like Environ,
+// it never holds the values WithLimaAt sets for a while.
 func ChildEnv() []string {
 	limaHomeMu.Lock()
 	set, user := limaHomeSet, userLimaHome
-	limaHomeMu.Unlock()
 	env := os.Environ()
+	limaHomeMu.Unlock()
 	if set == "" {
 		return env
 	}
@@ -202,7 +214,21 @@ func (l *Lima) Get(ctx context.Context, name string) (*Instance, error) {
 	if err != nil {
 		return nil, err
 	}
-	return fromLima(inst), nil
+	out := fromLima(inst)
+	if out.Status != Running {
+		out.DiskFormat = diskFormat(inst.Dir)
+	}
+	return out, nil
+}
+
+// diskFormat is the format of the disk in the instance folder dir, empty
+// when there is none yet or it cannot be read.
+func diskFormat(dir string) string {
+	format, err := nativeimgutil.DetectFormat(filepath.Join(dir, filenames.Disk))
+	if err != nil {
+		return ""
+	}
+	return format
 }
 
 func (l *Lima) inspect(ctx context.Context, name string) (*limatype.Instance, error) {
@@ -211,23 +237,6 @@ func (l *Lima) inspect(ctx context.Context, name string) (*limatype.Instance, er
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, name)
 	}
 	return inst, err
-}
-
-// InstanceIn is the VM name of the Lima home home. Unlike NewLima it puts
-// LIMA_HOME back: a process that only looks at VMs must not pass home to the
-// programs it starts next, which take it for the user's own Lima home.
-func InstanceIn(ctx context.Context, home, name string) (*Instance, error) {
-	limaHomeMu.Lock()
-	defer limaHomeMu.Unlock()
-	var out *Instance
-	err := withLimaHome(home, func() error {
-		inst, err := (&Lima{}).inspect(ctx, name)
-		if err == nil {
-			out = fromLima(inst)
-		}
-		return err
-	})
-	return out, err
 }
 
 func fromLima(inst *limatype.Instance) *Instance {
@@ -506,6 +515,36 @@ type IdentityInfo struct {
 	Identity        *guestidentity.Identity
 	HasVZIdentifier bool
 }
+
+// WithLimaAt runs fn on the VMs of the Lima home home, as cmd/cage passes it
+// to Lima: logical is set when home must stay unresolved
+// (CAGE_LOGICAL_LIMA_HOME), as for moved storage. Unlike NewLima, both
+// variables are put back afterwards, so programs started next see the user's
+// own Lima home (#642). The lock covers fn: Lima reads them while it works.
+func WithLimaAt(home, stateDir string, logical bool, fn func(*Lima) error) error {
+	limaHomeMu.Lock()
+	defer limaHomeMu.Unlock()
+	saved, had := os.LookupEnv(logicalLimaHomeEnv)
+	var err error
+	if logical {
+		err = os.Setenv(logicalLimaHomeEnv, home)
+	} else {
+		err = os.Unsetenv(logicalLimaHomeEnv)
+	}
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if had {
+			os.Setenv(logicalLimaHomeEnv, saved)
+		} else {
+			os.Unsetenv(logicalLimaHomeEnv)
+		}
+	}()
+	return withLimaHome(home, func() error { return fn(&Lima{stateDir: stateDir}) })
+}
+
+const logicalLimaHomeEnv = "CAGE_LOGICAL_LIMA_HOME"
 
 // CurrentIdentity reads the saved guest identity and hypervisor type for name.
 func (l *Lima) CurrentIdentity(ctx context.Context, name string) (IdentityInfo, error) {
@@ -869,7 +908,8 @@ func (l *Lima) Start(ctx context.Context, name string, log io.Writer) error {
 			ctx = instance.WithWatchHostAgentTimeout(ctx, FirstBootMaxWait)
 			ctx = instance.WithWatchHostAgentIdleTimeout(ctx, FirstBootIdleWait)
 		}
-		return vmStartError(instance.StartWithPaths(ctx, inst, false, progress, "", guestAgent), inst.Dir, started)
+		err := instance.StartWithPaths(ctx, inst, false, progress, "", guestAgent)
+		return vmStartError(err, inst, started)
 	})
 }
 
