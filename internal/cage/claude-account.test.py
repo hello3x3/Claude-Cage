@@ -47,7 +47,8 @@ class AccountPreferences(unittest.TestCase):
                              'user_pref("browser.safebrowsing.phishing.enabled", false);\n'
                              'user_pref("dom.max_script_run_time", 20);\n')
             opener["prepare_profile"](profile, tabs=True)
-            expected = personal + 'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n'
+            expected = (personal + 'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n'
+                        'user_pref("browser.sessionstore.resume_from_crash", false);\n')
             self.assertEqual(startup.read_text(), expected)
             self.assertEqual(saved.read_text(), personal + 'user_pref("dom.max_script_run_time", 20);\n')
             custom = 'user_pref("network.trr.mode", 5);\nuser_pref("signon.rememberSignons", false);\n'
@@ -55,6 +56,17 @@ class AccountPreferences(unittest.TestCase):
             opener["prepare_profile"](profile, tabs=True)
             self.assertEqual(startup.read_text(), expected)
             self.assertEqual(saved.read_text(), custom)
+
+    def test_browser_keeps_explicit_session_restore_preferences(self):
+        opener = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp)
+            preferences = ('user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n'
+                           'user_pref("browser.startup.page", 3);\n'
+                           'user_pref("browser.sessionstore.resume_from_crash", true);\n')
+            (profile / "user.js").write_text(preferences)
+            opener["prepare_profile"](profile, tabs=True)
+            self.assertEqual((profile / "user.js").read_text(), preferences)
 
 
 class ClaudeAccountTests(unittest.TestCase):

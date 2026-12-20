@@ -37,8 +37,7 @@ func TestGuestServicesInstallAccountBrowserKeyringTools(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			bin := t.TempDir()
 			tools := map[string]string{
-				// Drops `env NAME=value…` and runs the command.
-				"sudo":    `shift; while case "$1" in *=*) true ;; *) false ;; esac; do shift; done; exec "$@"`,
+				"sudo":    `shift; exec /usr/bin/env "$@"`,
 				"apt-get": `printf '%s\n' "$*" > "$FIXTURE/apt"`,
 			}
 			for _, name := range []string{"ip", "iptables", "Xtigervnc", "openbox", "xrandr", "xprop", "xdotool", "ibus-daemon", "python3", "gnome-keyring-daemon", "gdbus"} {
@@ -181,7 +180,9 @@ func TestGuestAPTInstallStepsRefreshIndexesAndPreserveStdin(t *testing.T) {
 					"apt-get": `set -eu
 cat >/dev/null
 [ "${DEBIAN_FRONTEND:-}" = noninteractive ]
-[ "${APT_CONFIG:-}" = "$WANT_APT_CONFIG" ]
+[ "$1" = -c ]
+[ "$2" = "$WANT_APT_CONFIG" ]
+shift 2
 [ "$1" = -o ]
 case "$2" in DPkg::Lock::Timeout=*) ;; *) exit 92;; esac
 action=""

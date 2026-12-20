@@ -836,12 +836,12 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 	oldEgress := oldPrefs.EgressInterface
 	newEgress := v.Preferences.EgressInterface
 	if newEgress != "" && newEgress != oldEgress {
-		canonical, egressErr := managedproxy.ChooseEgressInterface(s.operationContext(), newEgress, physicalProxyInterface)
+		nic, egressErr := managedproxy.ManualEgressNIC(s.operationContext(), newEgress)
 		if egressErr != nil {
 			return egressErr
 		}
-		newEgress = canonical
-		v.Preferences.EgressInterface = canonical
+		newEgress = nic.Selection
+		v.Preferences.EgressInterface = nic.Selection
 	}
 	egressChanged := oldEgress != newEgress
 	var pendingStaticDraftErr error

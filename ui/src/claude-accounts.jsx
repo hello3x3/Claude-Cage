@@ -46,6 +46,7 @@ export function useClaudeAccounts() {
   return { hideNames, replacement: registry?.replacement, promptedReplacement, accounts: registry?.accounts ?? null, detected: registry?.detected,
     detectionStatus: registry?.detection_status, detectionError: registry?.detection_error,
     usageRunning: registry?.usage_panel_running, usageUnavailable: registry?.usage_unavailable_reason,
+    defaultAccount: registry?.default_account,
     scheduling: registry?.scheduling || {mode:"balanced",switch_policy:"ask"}, loginNotice: registry?.login_notice, error, load };
 }
 
@@ -315,7 +316,7 @@ function AccountNameForm({ profile, busy, perform, change }) {
   </form>;
 }
 
-function ProfileCard({ accountBrowsers, profile, index, total, reorderable, dragState, onDragStart, onDragOver, onDrop, onDragEnd, onMove, environment, usageEnvironment, busy, active, defaultActive, perform, change, login, previewReplacement, cancelDraft, removeAccount, openAccountBrowser, openAccountDesktop, redact }) {
+function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorderable, dragState, onDragStart, onDragOver, onDrop, onDragEnd, onMove, environment, usageEnvironment, busy, active, defaultActive, perform, change, login, previewReplacement, cancelDraft, removeAccount, openAccountBrowser, openAccountDesktop, redact }) {
   const tr = useTranslation();
   const [renaming, setRenaming] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
@@ -385,6 +386,7 @@ function ProfileCard({ accountBrowsers, profile, index, total, reorderable, drag
           <button type="button" disabled={busy} onClick={() => setRenaming(false)}>{tr("取消")}</button>
         </form> : <div className="claude-profile-name">
           <h4 title={caption}>{caption}</h4>
+          {isDefault && <span className="claude-profile-plan">{tr("默认账号")}</span>}
           {profile.plan && <span className="claude-profile-plan">{profile.plan}</span>}
           {active > 0 && <span className="claude-profile-active-chip" title={active + " " + tr("个终端仍在运行")}>{active} {tr("运行中")}</span>}
           {!hideNames && <button type="button" className="icon-button claude-profile-edit" disabled={busy} aria-label={tr("修改 {0} 的备注", (displayName))}
@@ -505,6 +507,9 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
   const redact = useMemo(() => store.hideNames ? accountRedactor({ accounts, detected,
     values: [[accountLabel, tr("Claude 账号")]] }, tr) : showText, [store.hideNames, accounts, detected, accountLabel, tr]);
   const reorderable = store.scheduling.mode === "sequential" && (accounts?.length || 0) > 1;
+  const codeAccounts = accounts?.filter(a => a.email) || [];
+  const selectedDefault = store.defaultAccount === "auto" || codeAccounts.some(a => a.id === store.defaultAccount)
+    ? store.defaultAccount : "";
   const changeScheduling = (scheduling) => perform(() => load({ action: "scheduling", scheduling }));
   const applyOrder = (order) => {
     perform(() => load({ action: "scheduling", order }));
@@ -755,6 +760,15 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
     {schedulingOpen && (
       <div className="claude-scheduling-card">
         <div className="claude-scheduling-grid">
+          {codeAccounts.length > 0 && <label>{tr("默认账号")}<InlineSelect aria-label={tr("默认账号")}
+            value={selectedDefault} aria-disabled={busy}
+            onValueChange={id => perform(() => load({ action: "default", id }))}>
+            {!selectedDefault && <option value="" disabled>{tr("选择账号")}</option>}
+            {codeAccounts.map(a => <option key={a.id} value={a.id} disabled={a.status !== "ready" || a.code_unlinked}>
+              {accountCaption(a, store.hideNames, tr)}
+            </option>)}
+            <option value="auto">{tr("自动选择账号")}</option>
+          </InlineSelect></label>}
           <label>{tr("新会话分配")}<InlineSelect aria-label={tr("新会话分配")} value={store.scheduling.mode} aria-disabled={busy}
             onValueChange={mode => changeScheduling({ mode })}>
             <option value="balanced">{tr("均衡分配")}</option><option value="sequential">{tr("按列表顺序优先")}</option>
@@ -817,7 +831,7 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
         {detected && <DetectedProfile key={detected.identity} profile={detected} usageEnvironment={usageEnvironment} busy={busy || environmentBusy || !!environment}
           perform={perform} change={load}
           join={() => perform(joinDetected)} />}
-        {accounts?.map((profile, index) => <ProfileCard accountBrowsers={accountBrowsers} key={profile.id} profile={profile} index={index} total={accounts.length} reorderable={reorderable} dragState={dragState} onDragStart={onDragStart} onDragOver={onDragOver} onDrop={onDrop} onDragEnd={onDragEnd} onMove={moveAccount} environment={environment} usageEnvironment={usageEnvironment}
+        {accounts?.map((profile, index) => <ProfileCard isDefault={profile.id === store.defaultAccount} accountBrowsers={accountBrowsers} key={profile.id} profile={profile} index={index} total={accounts.length} reorderable={reorderable} dragState={dragState} onDragStart={onDragStart} onDragOver={onDragOver} onDrop={onDrop} onDragEnd={onDragEnd} onMove={moveAccount} environment={environment} usageEnvironment={usageEnvironment}
           busy={busy || environmentBusy || Boolean(enrollmentID)} perform={perform} change={load} login={login} previewReplacement={previewReplacement} cancelDraft={cancelDraft} removeAccount={removeAccount} openAccountBrowser={openAccountBrowser} openAccountDesktop={openAccountDesktop} redact={redact}
           active={activeCounts.get(profile.id)?.all || 0} defaultActive={activeCounts.get(profile.id)?.fromDefault || 0} />)}
       </QuotaClock>

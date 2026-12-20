@@ -233,15 +233,22 @@ func TestGuestSessionFallsBackOnlyBeforeTheScriptIsSent(t *testing.T) {
 	}
 
 	run, session, opened := localGuestSession(t)
+	dir := t.TempDir()
+	// Wait for the script itself to start. Closing during the handshake
+	// legitimately reports it as unsent. Removing the marker also lets
+	// the shell exit if it outlives the local server.
+	script := "marker=" + shellescape.Quote(filepath.Join(dir, "started")) + `
+: > "$marker"
+while [ -e "$marker" ] && (( SECONDS < 30 )); do sleep 0.1; done`
 	done := make(chan error, 1)
 	go func() {
-		_, sent, err := run(context.Background(), "sleep 30")
+		_, sent, err := run(context.Background(), script)
 		if !sent {
 			err = errors.New("a script cut off by the connection was reported as unsent")
 		}
 		done <- err
 	}()
-	time.Sleep(200 * time.Millisecond)
+	waitPeerFile(t, dir, "started")
 	session.close()
 	if err := <-done; !errors.Is(err, errGuestSessionEnded) {
 		t.Fatal(err)

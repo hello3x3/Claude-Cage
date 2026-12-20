@@ -142,6 +142,8 @@ export function SettingsPanel({
       exit_policy: canonicalExitPolicy(value.exit_policy),
     };
     if (!copy.egress_interface) delete copy.egress_interface;
+    if (!copy.location_ipinfo_fallback) delete copy.location_ipinfo_fallback;
+    if (!copy.location_ip2location_fallback) delete copy.location_ip2location_fallback;
     if (!copy.auto_dismiss_host_terminals) delete copy.auto_dismiss_host_terminals;
     return JSON.stringify(copy);
   };
@@ -170,7 +172,7 @@ export function SettingsPanel({
   // Project folders of the other guest systems are always read directly.
   const update = (key, value) => {
     setDraft((p) => ({ ...p, [key]: value }));
-    if (["dns_url", "dns_fallback_urls", "dns_public_fallback", "egress_interface"].includes(key)) {
+    if (["dns_url", "dns_fallback_urls", "dns_public_fallback", "egress_interface", "location_ipinfo_fallback", "location_ip2location_fallback"].includes(key)) {
       setProbe(null);
       setProbeFailed(false);
     }
@@ -213,7 +215,7 @@ export function SettingsPanel({
     try {
       const result = await api("/settings/probe", draft);
       setProbe(result);
-      if (draft.auto_timezone)
+      if (draft.auto_timezone && result.timezone)
         setDraft((previous) => ({ ...previous, timezone: result.timezone }));
       if (draft.auto_language && result.suggested_locale)
         setDraft((previous) => ({
@@ -524,13 +526,25 @@ export function SettingsPanel({
                       </label>
                       <label className="settings-row settings-switch-row" title={tr("默认关闭。开启后，仅当默认的五家位置服务都失败时，经所选节点把已测得的出口 IP 发给 ipinfo.io 查询国家或地区；其结果只用于国家级判断，不用于绑定或核对州、省和城市。")}>
                         <span className="settings-row-copy">
-                          <strong>{tr("出口位置查询备用服务 ipinfo.io")}</strong>
+                          <strong>{tr("出口位置查询备用服务 {0}", "ipinfo.io")}</strong>
                         </span>
                         <input
                           role="switch"
                           type="checkbox"
                           checked={Boolean(draft.location_ipinfo_fallback)}
                           onChange={(e) => update("location_ipinfo_fallback", e.target.checked)}
+                        />
+                      </label>
+                      <label className="settings-row settings-switch-row">
+                        <span className="settings-row-copy">
+                          <strong>{tr("出口位置查询备用服务 {0}", "IP2Location.io")}</strong>
+                          <small>{tr("其他查询都失败后，通过所选代理发送出口 IP。仅核对国家或地区，保留当前时区。")}</small>
+                        </span>
+                        <input
+                          role="switch"
+                          type="checkbox"
+                          checked={Boolean(draft.location_ip2location_fallback)}
+                          onChange={(e) => update("location_ip2location_fallback", e.target.checked)}
                         />
                       </label>
                     </div>

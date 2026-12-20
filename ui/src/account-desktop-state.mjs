@@ -214,8 +214,12 @@ export function loginDestination(pending, sessions, view) {
   const current = sessions.find(item => item.id === pending.session);
   if (current?.kind === "claude-login" &&
       (!current.closed || current.background_login || current.login_pending)) return null;
-  if (!view.desktopOpen || view.settingsOpen || view.managementPage ||
-      view.activeDesktopID !== pending.id) return "";
+  if (!view.desktopOpen || view.settingsOpen || view.managementPage || view.showHome ||
+      view.dialog || view.safetyOpen || view.activeDesktopID !== pending.id) return "";
+  if (pending.request) {
+    if (!current || current.closed || current.paused || current.generation !== pending.generation) return "";
+    if (current.login_return !== pending.request) return null;
+  }
   if (pending.origin === "terminal") return current ? "terminal:" + pending.session : "";
   return "claude-accounts";
 }

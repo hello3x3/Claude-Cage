@@ -65,6 +65,7 @@ def firefox_profile():
 
 
 STYLESHEET = 'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);'
+CRASH_RESTORE = "browser.sessionstore.resume_from_crash"
 
 # Only for upgrading profiles. Firefox copies user.js entries to prefs.js.
 # Match the former values, never erase a preference by name alone.
@@ -74,7 +75,7 @@ OLD_STARTUP = {
     "browser.startup.homepage_override.mstone": "ignore",
     "browser.startup.page": 0,
     "browser.startup.couldRestoreSession.count": -1,
-    "browser.sessionstore.resume_from_crash": False,
+    CRASH_RESTORE: False,
     "network.trr.mode": 5,
     "network.http.http3.enable": False,
     "media.peerconnection.enabled": False,
@@ -110,7 +111,7 @@ OLD_AUTOMATION = {
     "browser.safebrowsing.malware.enabled": False,
     "browser.safebrowsing.phishing.enabled": False,
     "browser.search.update": False,
-    "browser.sessionstore.resume_from_crash": False,
+    CRASH_RESTORE: False,
     "browser.shell.checkDefaultBrowser": False,
     "browser.startup.couldRestoreSession.count": -1,
     "browser.startup.homepage_override.mstone": "ignore",
@@ -258,10 +259,17 @@ def prepare_profile(profile, tabs=False):
                                        if line.strip() not in obsolete])
 
     lines = [line for line in original.splitlines(keepends=True) if line.strip() not in legacy]
-    if needs_style:
+    # Firefox defers interrupted sessions for manual restore instead of
+    # opening a recovery tab alongside the homepage. Keep explicit choices.
+    defer_restore = tabs and not any(
+        line.strip().startswith(f'user_pref("{CRASH_RESTORE}",') for line in lines)
+    if needs_style or defer_restore:
         if lines and not lines[-1].endswith("\n"):
             lines.append("\n")
-        lines.append(STYLESHEET + "\n")
+        if needs_style:
+            lines.append(STYLESHEET + "\n")
+        if defer_restore:
+            lines.append(f'user_pref("{CRASH_RESTORE}", false);\n')
     replace_prefs(startup, original, lines)
 
 
@@ -371,6 +379,14 @@ def account_opener(args):
             return 0
         return send_account_address(path, "", login_id, args[0])
     data = sys.stdin.buffer.read(MAX_ADDRESS + 1).decode("utf-8") if args[0] == "--stdin" else args[0]
+    # Interactive Code uses the same one-shot handoff as shell links. The
+    # workbench resolves the live PTY to its account, even if the browser has
+    # a different display ID. Never put the authorization URL in sudo argv.
+    if (args[0] != "--stdin" and not login_id and re.fullmatch("[a-f0-9]{32}", os.getenv("TERM_SESSION_ID", ""))
+            and urlsplit(data).path.rstrip("/") in ("/oauth/authorize", "/cai/oauth/authorize") and sign_in(urlsplit(data))):
+        browser_address(data)
+        return subprocess.run([DESKTOP_UPDATE_OPENER, "--account-id", account, "--stdin"],
+                              input=data.encode()).returncode
     # The host has already started a browser for explicit logins and stdin
     # opens. An interactive /login can outlive that browser by hours.
     if args[0] != "--stdin" and (not path.exists() or not login_id and sign_in(urlsplit(data))):

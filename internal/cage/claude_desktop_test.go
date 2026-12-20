@@ -36,6 +36,8 @@ func TestDesktopCallbackFocusAfterHandoff(t *testing.T) {
 			{"callback", "claude://login?code=private-test-value", "/desktop-focus", "", false, false},
 			{"failed-callback", "claude://login?code=private-test-value", "", "", true, false},
 			{"web-link", "https://example.com/login", "/new", "", false, false},
+			{"shell", "https://claude.ai/oauth/authorize?state=private-test-value", "/new", "", false, false},
+			{"interactive", "https://claude.com/cai/oauth/authorize?state=private-test-value", "/new", "", false, false},
 			{"cli-login", "https://claude.ai/oauth/authorize?state=private-test-value", "/login-open", "1234567890abcdef", false, false},
 			{"finish-cli-login", "--finish-login", "/login-finish", "1234567890abcdef", false, false},
 			{"cli-login-argument", "https://claude.ai/oauth/authorize?state=private-test-value", "/login-open", strings.Repeat("a", 24), false, true},
@@ -43,15 +45,16 @@ func TestDesktopCallbackFocusAfterHandoff(t *testing.T) {
 		} {
 			t.Run(identity+"/"+tc.name, func(t *testing.T) {
 				dir := t.TempDir()
-				type request struct{ Path, Auth, URL, Login string }
+				type request struct{ Path, Auth, URL, Login, Terminal, Account string }
 				requests := make(chan request, 2)
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					var body struct {
-						URL   string `json:"url"`
-						Login string `json:"login"`
+						URL               string `json:"url"`
+						Login             string `json:"login"`
+						Terminal, Account string
 					}
 					_ = json.NewDecoder(r.Body).Decode(&body)
-					requests <- request{r.URL.Path, r.Header.Get("Authorization"), body.URL, body.Login}
+					requests <- request{r.URL.Path, r.Header.Get("Authorization"), body.URL, body.Login, body.Terminal, body.Account}
 					w.Write([]byte(`{"ok":true}`))
 				}))
 				defer server.Close()
@@ -83,7 +86,17 @@ func TestDesktopCallbackFocusAfterHandoff(t *testing.T) {
 				}
 				args = append(args, tc.url)
 				cmd := exec.Command("sh", args...)
-				cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "TEST_NODE="+node, "TEST_IDENTITY="+identity, "CALLBACK_EXIT="+code, "LOGIN_ID="+login)
+				session, display := strings.Repeat("a", 32), ""
+				if tc.name == "interactive" {
+					display = strings.Repeat("b", 24)
+					opener := filepath.Join(dir, "xdg-open")
+					if err := os.WriteFile(opener, []byte(script), 0700); err != nil {
+						t.Fatal(err)
+					}
+					agent := strings.ReplaceAll(desktopAuthBrowser, "/usr/local/bin/xdg-open", opener)
+					cmd = exec.Command(findPythonForTest(t), "-I", "-c", agent, "--account-id", display, tc.url)
+				}
+				cmd.Env = append(os.Environ(), "TERM_SESSION_ID="+session, "PATH="+dir+":"+os.Getenv("PATH"), "TEST_NODE="+node, "TEST_IDENTITY="+identity, "CALLBACK_EXIT="+code, "LOGIN_ID="+login)
 				out, err := cmd.CombinedOutput()
 				if tc.fail {
 					if err == nil {
@@ -104,6 +117,12 @@ func TestDesktopCallbackFocusAfterHandoff(t *testing.T) {
 					wantURL := ""
 					if tc.path == "/new" || tc.path == "/login-open" {
 						wantURL = tc.url
+					}
+					if tc.name != "interactive" && tc.name != "shell" {
+						session = ""
+					}
+					if r.Terminal != session || r.Account != display {
+						t.Fatalf("wrong terminal or browser for %s", tc.name)
 					}
 					if r.Path != tc.path || r.Auth != "Bearer test-only" || r.URL != wantURL || r.Login != tc.login {
 						t.Fatalf("unexpected request: %+v", r)

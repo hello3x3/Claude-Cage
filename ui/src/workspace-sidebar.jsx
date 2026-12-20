@@ -1,3 +1,5 @@
+import { SidebarActionMenu } from "./sidebar-action-menu";
+import { menuAnchor } from "./anchored-menu.mjs";
 import { accountBrowsers } from "./account-desktop-state.mjs";
 import { desktopTitle } from "./account-desktop-state.mjs";
 import { networkLabel } from "./safety-state.mjs";
@@ -5,7 +7,7 @@ import { DesktopList, InstanceGroupHeader } from "./account-desktops";
 import { rememberDragRelease, reorderedTap } from "./reordered-tap.mjs";
 import { HostPluginsNav, HostPluginsSidebar, PluginPagesNav } from "./host-plugins";
 import { shortcut } from "./platform.mjs";
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   CircleAlert,
@@ -41,115 +43,6 @@ import { AccountMenu } from "./account";
 import { useSSHNavigation } from "./remote-hosts";
 import { useTranslation } from "./interface-language.mjs";
 
-function SidebarActionMenu({ id, menu, label, onClose, children }) {
-  const node = useRef(null);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
-  const [position, setPosition] = useState(() => ({
-    left: menu.point?.x ?? 8,
-    top: menu.point?.y ?? 8,
-    ready: false,
-  }));
-
-  useLayoutEffect(() => {
-    const element = node.current;
-    const anchor = menu.anchor;
-    if (!element || !anchor?.isConnected) {
-      closeRef.current();
-      return;
-    }
-    const bounds = menu.bounds?.getBoundingClientRect();
-    if (bounds) {
-      element.style.width = Math.min(bounds.width, window.innerWidth - 16) + "px";
-      element.style.minWidth = "0";
-      const row = anchor.closest(".account-desktop-row").getBoundingClientRect();
-      element.style.maxHeight = Math.max(row.top - 12, window.innerHeight - row.bottom - 12) + "px";
-    }
-    const rect = element.getBoundingClientRect();
-    const width = rect.width || 184;
-    const height = rect.height || 210;
-    const clamp = (value, min, max) => Math.max(min, Math.min(value, Math.max(min, max)));
-    let left;
-    let top;
-    if (menu.point) {
-      left = clamp(menu.point.x, 8, window.innerWidth - width - 8);
-      top = clamp(menu.point.y, 8, window.innerHeight - height - 8);
-    } else {
-      const box = (bounds ? anchor.closest(".account-desktop-row") : anchor).getBoundingClientRect();
-      left = clamp(bounds ? bounds.left : box.right - width, 8, window.innerWidth - width - 8);
-      top = box.bottom + 4 + height <= window.innerHeight - 8
-        ? box.bottom + 4
-        : Math.max(8, box.top - height - 4);
-    }
-    setPosition({ left, top, ready: true });
-    const dismiss = (restoreFocus = false) => {
-      if (restoreFocus && anchor.isConnected) anchor.focus();
-      closeRef.current();
-    };
-    const outside = (event) => {
-      if (!element.contains(event.target) && !anchor.contains(event.target)) dismiss();
-    };
-    const keydown = (event) => {
-      if (event.defaultPrevented) return;
-      if (event.key === "Escape" || event.key === "Tab") {
-        if (event.key === "Escape") event.preventDefault();
-        event.stopPropagation();
-        dismiss(event.key === "Escape");
-      } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
-        event.preventDefault();
-        const items = [...element.querySelectorAll("button:not(:disabled)")];
-        if (!items.length) return;
-        const index = items.indexOf(document.activeElement);
-        const next = event.key === "Home" ? 0
-          : event.key === "End" ? items.length - 1
-          : event.key === "ArrowUp" && index < 0 ? items.length - 1
-          : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-        items[next]?.focus();
-      }
-    };
-    const closeCommand = () => dismiss(true);
-    const onScroll = (event) => {
-      if (!element.contains(event.target)) dismiss();
-    };
-    document.addEventListener("click", outside, true);
-    document.addEventListener("keydown", keydown);
-    document.addEventListener("scroll", onScroll, true);
-    document.addEventListener("cage-close-modal", closeCommand);
-    window.addEventListener("resize", closeCommand);
-    return () => {
-      document.removeEventListener("click", outside, true);
-      document.removeEventListener("keydown", keydown);
-      document.removeEventListener("scroll", onScroll, true);
-      document.removeEventListener("cage-close-modal", closeCommand);
-      window.removeEventListener("resize", closeCommand);
-    };
-  }, [menu]);
-
-  // A hidden menu cannot take focus, so wait until the position is applied.
-  useEffect(() => {
-    if (position.ready) node.current?.querySelector("button:not(:disabled)")?.focus();
-  }, [position.ready, menu]);
-
-  return createPortal(
-    <div
-      ref={node}
-      id={id}
-      className="menu sidebar-action-menu"
-      role="menu"
-      aria-label={label}
-      onClick={event => { if (event.target.closest('[role="menuitem"]')) onClose(); }}
-      style={{
-        left: position.left,
-        top: position.top,
-        visibility: position.ready ? "visible" : "hidden",
-      }}
-    >
-      {children}
-    </div>,
-    document.body,
-  );
-}
-
 function TerminalActions({ busy, onClear, onStop }) {
   const tr = useTranslation();
   const [menu, setMenu] = useState(null);
@@ -158,7 +51,7 @@ function TerminalActions({ busy, onClear, onStop }) {
     <button type="button" className="icon-button terminal-actions-trigger"
       aria-label={label} title={label} aria-haspopup="menu" aria-expanded={Boolean(menu)}
       aria-controls={menu ? "terminal-actions" : undefined} disabled={busy}
-      onClick={event => setMenu(menu ? null : { anchor: event.currentTarget })}>
+      onClick={event => setMenu(menu ? null : menuAnchor(event))}>
       <MoreHorizontal size={15} />
     </button>
     {menu && <SidebarActionMenu id="terminal-actions" menu={menu} label={label} onClose={() => setMenu(null)}>
@@ -267,10 +160,9 @@ function BrowserRow({ item, name, selected, disabled, model, actions, onOpen, on
   const canSplit = model?.panes.length > 1 && model.panes.some(pane => pane.id === item?.id);
   const canStop = item?.browser_only && item.running;
   const hasMenu = canAuthorize || authorizing || enrolling || canSplit || canStop;
-  const openMenu = anchor => setMenu({ anchor, bounds: anchor.closest(".account-desktop-nav") });
   const main = flat || !item;
   return <div className={"account-desktop-row browser-instance-row" + (selected ? " active" : "")}
-    onContextMenu={hasMenu ? event => { event.preventDefault(); openMenu(event.currentTarget.querySelector(".sidebar-link")); } : undefined}>
+    onContextMenu={hasMenu ? event => { event.preventDefault(); setMenu(menuAnchor(event, event.currentTarget.querySelector(".sidebar-link"))); } : undefined}>
     <button className="sidebar-link" title={name} aria-label={main ? tr("打开浏览器") : name}
       aria-current={selected ? "page" : undefined} disabled={disabled}
       onClick={() => { setMenu(null); onOpen(); }}
@@ -278,7 +170,7 @@ function BrowserRow({ item, name, selected, disabled, model, actions, onOpen, on
       onKeyDown={event => {
         if (hasMenu && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
           event.preventDefault();
-          openMenu(event.currentTarget);
+          setMenu(menuAnchor(event));
         }
       }}>
       <Globe2 size={main ? 17 : 16} /><span className={main ? "instance-group-label" : "account-desktop-label"}>{main ? tr("浏览器") : name}</span>
@@ -428,8 +320,8 @@ export function WorkspaceSidebar({
     const drop = commit && projectDrop(event, current.path);
     if (drop) moveProject(current.path, drop.to, drop.after);
   };
-  const openProjectMenu = (path, anchor, point = null) => {
-    setProjectMenu((current) => !point && current?.path === path ? null : { path, anchor, point });
+  const openProjectMenu = (path, origin) => {
+    setProjectMenu((current) => !origin.point && current?.path === path ? null : { path, ...origin });
   };
   useEffect(() => {
     if (projectMenu && !projects.includes(projectMenu.path)) setProjectMenu(null);
@@ -642,7 +534,7 @@ export function WorkspaceSidebar({
                     if (busy) return;
                     event.preventDefault();
                     const more = event.currentTarget.parentElement?.querySelector(".project-more-button") || event.currentTarget;
-                    openProjectMenu(path, more, { x: event.clientX, y: event.clientY });
+                    openProjectMenu(path, menuAnchor(event, more));
                   }}
                   onPointerUpCapture={rememberDragRelease}
                   onPointerDown={event => {
@@ -668,7 +560,7 @@ export function WorkspaceSidebar({
                       if (busy) return;
                       event.preventDefault();
                       const more = event.currentTarget.parentElement?.querySelector(".project-more-button") || event.currentTarget;
-                      openProjectMenu(path, more);
+                      openProjectMenu(path, { anchor: more });
                       return;
                     }
                     if (!event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
@@ -707,11 +599,7 @@ export function WorkspaceSidebar({
                   disabled={!running || busy}
                   onClick={(event) => {
                     setProjectMenu(null);
-                    setCollapsed((previous) => ({
-                      ...previous,
-                      [path]: false,
-                    }));
-                    onNewTerminal(path, event.currentTarget);
+                    onNewTerminal(path, menuAnchor(event));
                   }}
                 >
                   <SquareTerminal size={15} />
@@ -725,7 +613,7 @@ export function WorkspaceSidebar({
                   aria-expanded={projectMenu?.path === path}
                   aria-controls={projectMenu?.path === path ? "project-action-menu" : undefined}
                   disabled={busy}
-                  onClick={(event) => openProjectMenu(path, event.currentTarget)}
+                  onClick={(event) => openProjectMenu(path, menuAnchor(event))}
                 >
                   <MoreHorizontal size={15} />
                 </button>

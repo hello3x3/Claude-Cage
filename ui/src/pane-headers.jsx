@@ -1,3 +1,4 @@
+import { menuAnchor } from "./anchored-menu.mjs";
 import { Download } from "lucide-react";
 import React, { useEffect, useRef, useState } from "react";
 import { Columns2, Rows2, Archive, ArrowLeft, ArrowRight, ChevronRight, FolderOpen,
@@ -56,10 +57,10 @@ export function TerminalHeader({ tab, contentWorkspace, project, metadata, termi
         {canSplit && <>
           <button type="button" className="icon-button" title={tr("向右拆分")} aria-label={tr("向右拆分")}
             aria-haspopup="menu" data-terminal-location={location + "-right"} disabled={busy}
-            onClick={event => onSplit("right", event.currentTarget)}><Columns2 size={15} /></button>
+            onClick={event => onSplit("right", menuAnchor(event))}><Columns2 size={15} /></button>
           <button type="button" className="icon-button" title={tr("向下拆分")} aria-label={tr("向下拆分")}
             aria-haspopup="menu" data-terminal-location={location + "-bottom"} disabled={busy}
-            onClick={event => onSplit("bottom", event.currentTarget)}><Rows2 size={15} /></button>
+            onClick={event => onSplit("bottom", menuAnchor(event))}><Rows2 size={15} /></button>
         </>}
         {tab && (
           <button

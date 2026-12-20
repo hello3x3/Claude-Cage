@@ -89,15 +89,14 @@ var tabManifest string
 //go:embed tab-extension/background.js
 var tabBackground string
 
-// Xvnc exposes wheel buttons, not smooth axes. Subdivide one native notch
-// into smaller ones and let the viewer supply the trackpad's own inertia.
+// Older displays with the fine-wheel marker still use 10% Firefox wheel
+// steps. Keep compensating when reconnecting until those displays close.
 const BrowserWheelDivisor = 10
 
 // Build the Debian system extension from the embedded files. Publish the
 // complete archive atomically; another account may be starting concurrently.
 func accountExtensionScript() string {
 	return "sudo python3 -I - <<'TAB_EXTENSION'\n" +
-		"wheel_percent = " + strconv.Itoa(100/BrowserWheelDivisor) + "\n" +
 		"manifest = " + strconv.Quote(tabManifest) + "\n" +
 		"background = " + strconv.Quote(tabBackground) + "\n" + `
 from pathlib import Path
@@ -111,14 +110,6 @@ with tempfile.NamedTemporaryFile(dir=directory, delete=False) as out:
         archive.writestr("background.js", background)
     os.fchmod(out.fileno(), 0o644)
 os.replace(out.name, target)
-# Firefox defaults are scoped to the display by its mount namespace.
-# A user's explicit preferences still take precedence.
-with tempfile.NamedTemporaryFile(mode="w", dir=directory.parent, delete=False) as out:
-    for axis in ("x", "y"):
-        out.write(f'pref("mousewheel.default.delta_multiplier_{axis}", {wheel_percent});\n')
-    out.write('pref("general.smoothScroll.mouseWheel", false);\n')
-    os.fchmod(out.fileno(), 0o644)
-os.replace(out.name, directory.parent / 'browser-wheel.js')
 TAB_EXTENSION
 `
 }

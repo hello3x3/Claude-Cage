@@ -488,7 +488,7 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
 // DesktopPane shows one Desktop instance's display. A plugin's desktop
 // application uses it too, with its own address and labels.
 export function DesktopPane({
-  account, browserHome, desktopRequest, finishRequest, reportWindow,
+  account, browserHome, desktopRequest, finishRequest, reportWindow, terminalReturn,
   claudeDesktop = false,
   path: instancePath = entry(account.id),
   heading,
@@ -801,7 +801,7 @@ export function DesktopPane({
       onFocusCapture={onFocus}
     >
       {tabControls && account.browser_profile && <AccountBrowserHeader key={account.generation}
-        id={account.id} browserHome={browserHome} desktopRequest={desktopRequest} finishRequest={finishRequest} reportWindow={reportBrowser}
+        id={account.id} browserHome={browserHome} terminalReturn={terminalReturn} desktopRequest={desktopRequest} finishRequest={finishRequest} reportWindow={reportBrowser}
         path={instancePath} visible={streamWanted} focused={focused && screenVisible} onStatus={onStatus}
         onClose={account.browser_only ? close : undefined} />}
       {showHeader && !collapsed && (
@@ -909,6 +909,7 @@ export function useRecentBrowsers(key) {
 export const DesktopPanes = forwardRef(function DesktopPanes(
   {
     model,
+    terminalReturn,
     browserHome,
     ready = true,
     visible,
@@ -1079,6 +1080,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
             key={a.browser_only ? browserDisplayKey(a) : a.id}
             background={hidden}
             account={a} browserHome={browserHome}
+            terminalReturn={terminalReturn?.id === a.id ? terminalReturn : null}
             desktopRequest={model.desktopRequest?.id === a.id ? model.desktopRequest : null}
             finishRequest={model.finishRequest} reportWindow={model.reportWindow}
             showHeader={!a.browser_profile}

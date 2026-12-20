@@ -148,7 +148,8 @@ class BrowserControls(unittest.TestCase):
             self.wait_for_opener(process)
             self.open(self.url + "/one")
             self.assertEqual((profile / "user.js").read_text(),
-                             'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n')
+                             'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n'
+                             'user_pref("browser.sessionstore.resume_from_crash", false);\n')
             self.assertTrue(self.login_started.wait(2))
             self.assertEqual(self.site.session_preserved, mode == "browser")
             with socket.socket(socket.AF_UNIX) as self.viewer:
@@ -269,6 +270,45 @@ class BrowserControls(unittest.TestCase):
 
     def test_browser(self):
         self.exercise("browser")
+
+    def test_interrupted_session_starts_at_home_and_can_be_restored(self):
+        env = dict(os.environ, HOME=str(self.runtime), XDG_RUNTIME_DIR=str(self.runtime))
+        profile = self.runtime / ".mozilla/firefox/default"
+        profile.mkdir(parents=True)
+        # Make the first interruption reach Firefox's Restore Session prompt.
+        (profile / "user.js").write_text(
+            'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n'
+            'user_pref("browser.sessionstore.max_resumed_crashes", 0);\n'
+            'user_pref("browser.sessionstore.interval", 200);\n')
+        with subprocess.Popen(["firefox-esr", "--no-remote", "--profile", str(profile),
+                               self.url + "/previous"], env=env, stderr=subprocess.DEVNULL) as seed:
+            try:
+                subprocess.run(["xdotool", "search", "--sync", "--onlyvisible", "--name",
+                                "Sample previous"], check=True, timeout=12, stdout=subprocess.DEVNULL)
+                recovery = profile / "sessionstore-backups/recovery.jsonlz4"
+                deadline = time.monotonic() + 10
+                while not recovery.exists():
+                    self.assertLess(time.monotonic(), deadline, "Firefox did not save the session")
+                    time.sleep(.05)
+            finally:
+                seed.kill()
+        opener = Path(__file__).with_name("desktop-auth-browser.py")
+        process = subprocess.Popen([sys.executable, "-I", str(opener), "--serve-tabs", "browser"], env=env)
+        try:
+            self.wait_for_opener(process)
+            with socket.socket(socket.AF_UNIX) as self.viewer:
+                self.viewer.settimeout(8)
+                self.viewer.connect(str(self.runtime / "tabs.sock"))
+                with self.viewer.makefile(encoding="utf8") as self.stream:
+                    first = self.wait(lambda _, tab: tab.get("url") == "about:newtab")
+                    self.command("home", first["active"], self.url + "/home")
+                    home = self.wait(lambda _, tab: tab.get("title") == "Sample home")
+                    self.assertEqual([t["url"] for t in home["tabs"]], [self.url + "/home"])
+                    subprocess.run(["xdotool", "key", "ctrl+shift+t"], check=True)
+                    self.wait(lambda state, _: any(t.get("title") == "Sample previous" for t in state["tabs"]))
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
 
     def test_shared_desktop(self):
         self.exercise("start")

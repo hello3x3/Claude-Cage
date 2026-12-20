@@ -39,7 +39,7 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 		}
 		a := list.find(id)
 		if a == nil {
-			return errors.New("CLI 所选账号已移除，请用 cage account use auto 恢复自动分配")
+			return errors.New("请用 cage account use 选择账号，或在工作台完成授权")
 		}
 		if a.Source == "managed" {
 			loginID = a.ID
@@ -60,7 +60,7 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 				return selectErr
 			}
 			if selection.ID != "" {
-				if err = s.bindCLILogin(ctx, selection.Subject); err != nil {
+				if err = s.checkRegisteredLogin(selection.Subject); err != nil {
 					return err
 				}
 			}
@@ -85,7 +85,7 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 					return err
 				}
 				if selection.ID != "" {
-					if err = s.bindCLILogin(ctx, selection.Subject); err != nil {
+					if err = s.checkRegisteredLogin(selection.Subject); err != nil {
 						return err
 					}
 				}
@@ -139,7 +139,7 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 	if err = s.confirmClaudeLogin(ctx, account); err != nil {
 		return err
 	}
-	if err = s.bindCLILogin(ctx, reading.subject()); err != nil {
+	if err = s.checkRegisteredLogin(reading.subject()); err != nil {
 		return err
 	}
 	return c.event(hostCLIEvent{Type: "exit", Message: "Claude 账号已登录，可使用 Claude Code。"})

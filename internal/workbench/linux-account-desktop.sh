@@ -142,11 +142,6 @@ if [[ $profile == persistent ]]; then
   # Only this display sees the packaged Firefox system extension. Leave the
   # shared browser and other applications' extension directories untouched.
   props+=("--property=BindReadOnlyPaths=/usr/local/share/browser-extensions:/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")
-  # Explicit multipliers override the defaults. Keep the original step count
-  # for those profiles so their preferred speed isn't multiplied again.
-  if ! grep -qsE 'mousewheel\.default\.delta_multiplier_[xy]' "$base/home/.mozilla/firefox/default/"{prefs,user}.js; then
-    props+=("--property=BindReadOnlyPaths=-/usr/local/share/browser-wheel.js:/usr/lib/firefox-esr/defaults/pref/wheel.js")
-  fi
 fi
 program=$(mktemp "$base/session.XXXXXX")
 cat >"$program" <<'SESSION'
@@ -378,8 +373,6 @@ on_term() {
 trap on_term TERM
 if [[ $profile == persistent ]]; then
   touch "$XDG_RUNTIME_DIR/account-browser"
-  # Only advertise the finer steps if this running display has the defaults.
-  if [[ -s /usr/lib/firefox-esr/defaults/pref/wheel.js ]]; then touch "$XDG_RUNTIME_DIR/fine-wheel"; fi
   if [[ $action == browser ]]; then touch "$XDG_RUNTIME_DIR/browser-only"; fi
   /usr/bin/python3 -I /usr/local/lib/desktop-auth-browser.py --serve-tabs "$action" &
   browser_pid=$!

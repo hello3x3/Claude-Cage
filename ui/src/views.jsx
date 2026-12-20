@@ -369,7 +369,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       if (disposed || !visibleRef.current || !focusedRef.current || !isClaudeLoginLink(uri)) return;
       try {
         const tab = await api(`/terminals/${session.id}/login-link`, { url: uri });
-        if (!disposed && visibleRef.current && focusedRef.current) await onLoginTab?.({ ...tab, url: uri });
+        if (!disposed && visibleRef.current && focusedRef.current) await onLoginTab?.(tab);
       } catch (error) { if (!disposed) onStatus(error.message); }
     };
     const terminal = new Terminal({

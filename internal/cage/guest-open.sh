@@ -4,6 +4,7 @@ login="${LOGIN_ID:-}"
 route=""
 account=""
 desktop_pid=""
+terminal=""
 while [ "$#" -ge 3 ]; do
   case "$1" in
     --login-id|--account-id|--route-id) ;;
@@ -35,9 +36,9 @@ send_browser_request() {
   printf '%s' "${2:-}" | browser_request --input-type=module -e '
 import {readFileSync} from "node:fs";
 const {token}=JSON.parse(readFileSync("/etc/workbench/browser-control.json","utf8"));
-const response=await fetch("http://127.0.0.1:18500"+process.argv[1],{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({url:readFileSync(0,"utf8"),login:process.argv[2],route:process.argv[3] || undefined,account:process.argv[4] || undefined,desktopPID:Number(process.argv[5]) || undefined})});
+const response=await fetch("http://127.0.0.1:18500"+process.argv[1],{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({url:readFileSync(0,"utf8"),login:process.argv[2],route:process.argv[3] || undefined,account:process.argv[4] || undefined,desktopPID:Number(process.argv[5]) || undefined,terminal:process.argv[6] || undefined})});
 if(!response.ok){console.error(await response.text().catch(()=>""));process.exit(1);}
-' "$1" "${3:-}" "${4:-}" "${5:-}" "$desktop_pid"
+' "$1" "${3:-}" "${4:-}" "${5:-}" "$desktop_pid" "$terminal"
 }
 
 is_claude_desktop_update_url() {
@@ -140,6 +141,14 @@ case "${1:-}" in
       if [ "${XDG_RUNTIME_DIR:-}" -ef /run/desktop-session ] && [ -s /run/desktop-session/app-pid ]; then
         read -r desktop_pid < /run/desktop-session/app-pid
       fi
+      case "$1" in
+        https://*/oauth/authorize\?*|https://*/oauth/authorize/\?*)
+          case "${TERM_SESSION_ID:-}" in
+            ''|*[!a-f0-9]*) ;;
+            *) if [ "${#TERM_SESSION_ID}" -eq 32 ]; then terminal=$TERM_SESSION_ID; fi ;;
+          esac
+          ;;
+      esac
       set -- /new "$1"
     fi
     ;;

@@ -10,7 +10,7 @@ import { isHistoryShortcut } from "./workbench-shortcuts.mjs";
 // A drag stays in this display. A tab cannot be transferred to another owner.
 const localDrag = { clear() {}, hover: () => null, drop: () => false };
 
-export function AccountBrowserHeader({ id, browserHome, desktopRequest, finishRequest, reportWindow, path, visible, focused, onStatus, onClose }) {
+export function AccountBrowserHeader({ id, browserHome, terminalReturn, desktopRequest, finishRequest, reportWindow, path, visible, focused, onStatus, onClose }) {
   const tr = useTranslation();
   const header = useRef();
   const socket = useRef();
@@ -93,6 +93,7 @@ export function AccountBrowserHeader({ id, browserHome, desktopRequest, finishRe
     if (ws?.readyState !== WebSocket.OPEN) return false;
     ws.send(new TextEncoder().encode(JSON.stringify({ action, id, url }) + "\n"));
     if (action === "select") requestedTab.current = id;
+    if (["new", "select", "close", "navigate", "desktop"].includes(action)) terminalReturn?.onLeave();
     return true;
   };
   const showing = !!tab && visible;
@@ -164,6 +165,7 @@ export function AccountBrowserHeader({ id, browserHome, desktopRequest, finishRe
   return <div className="browser-headers" ref={header}>
     <div className="browser-header-cell">
       <BrowserHeader accountView historyRequest={requestHistory} tab={tab} tabs={tabs} focused={visible && focused} ready metadata={metadata}
+        loginReturn={terminalReturn && <button type="button" onClick={terminalReturn.onReturn}>{tr("返回原终端")}</button>}
         splitDrag={localDrag} back={state.back} forward={state.forward} onStatus={onStatus}
         onSelect={id => send("select", id)} onClose={item => send("close", item.id)}
         onRename={item => setRename({ id: item.id, title: tabName(item, metadata, "", tr) })}

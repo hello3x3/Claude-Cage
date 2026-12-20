@@ -33,6 +33,12 @@ func clientRuntimeScript() string {
 	return "sudo install -d -m 0755 /usr/local/libexec\nsudo tee /usr/local/bin/client_runtime.py >/dev/null <<'CLIENT_RUNTIME'\n" + ClientRuntimeHelper + "\nCLIENT_RUNTIME\nsudo chmod 0644 /usr/local/bin/client_runtime.py\n"
 }
 
+//go:embed terminal-cli.py
+var terminalCLI string
+
+//go:embed terminal-profile.sh
+var terminalProfile string
+
 func claudeAccountScript() string {
 	return clientRuntimeScript() +
 		"sudo tee /usr/local/libexec/claude-account >/dev/null <<'CAGE_CLAUDE_ACCOUNT'\n" + claudeAccountHelper + "\nCAGE_CLAUDE_ACCOUNT\nsudo chmod 0755 /usr/local/libexec/claude-account\n" +
@@ -42,6 +48,15 @@ sudo tee /usr/local/libexec/claude-wrapper/claude >/dev/null <<'CAGE_CLAUDE_SHIM
 exec /usr/local/libexec/claude-account run "$ACCOUNT_PROFILE_ID" "$@"
 CAGE_CLAUDE_SHIM
 sudo chmod 0755 /usr/local/libexec/claude-wrapper/claude
+sudo install -d -m 0755 /usr/local/libexec/terminal-tools
+sudo tee /usr/local/libexec/terminal-tools/dispatch >/dev/null <<'TERMINAL_CLI'
+` + terminalCLI + `
+TERMINAL_CLI
+sudo chmod 0755 /usr/local/libexec/terminal-tools/dispatch
+sudo ln -sfn dispatch /usr/local/libexec/terminal-tools/claude
+sudo tee /usr/local/libexec/terminal-tools/profile >/dev/null <<'TERMINAL_PROFILE'
+` + terminalProfile + `
+TERMINAL_PROFILE
 `
 }
 

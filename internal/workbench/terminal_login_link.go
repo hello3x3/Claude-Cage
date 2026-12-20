@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 )
 
 func claudeAuthorizationURL(raw string) bool {
@@ -43,8 +42,6 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	terminal.loginLinkMu.Lock()
-	defer terminal.loginLinkMu.Unlock()
 	if !terminal.ownsConversation() {
 		http.Error(w, "登录终端已关闭，请重新发起登录", 409)
 		return
@@ -57,14 +54,11 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, err := s.openBrowserLink(r.Context(), browserLink{Account: terminal.accountID(), URL: input.URL})
+	data, err := s.openBrowserLink(r.Context(), browserLink{origin: terminal, URL: input.URL})
 	if err != nil {
 		requestError(w, err)
 		return
 	}
-	terminal.mu.Lock()
-	terminal.loginRequested = time.Now()
-	terminal.mu.Unlock()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(data)

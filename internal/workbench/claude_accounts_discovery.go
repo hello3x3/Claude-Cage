@@ -31,6 +31,7 @@ type claudePanelAccount struct {
 }
 
 type claudePanel struct {
+	DefaultAccount         string               `json:"default_account"`
 	Replacement            *claudeReplacement   `json:"replacement,omitempty"`
 	Scheduling             claudeScheduling     `json:"scheduling"`
 	UsagePanelRunning      bool                 `json:"usage_panel_running"`
@@ -206,6 +207,7 @@ func (s *Server) claudePanelView(ctx context.Context) (claudePanel, claudeAccoun
 	}
 	view.Accounts, view.LoginNotice = make([]claudePanelAccount, len(list.Accounts)), m.loginNotice
 	view.Scheduling = list.Scheduling
+	view.DefaultAccount = list.DefaultAccount
 	view.UsagePanelRunning = m.panelRunning
 	for i := range view.Accounts {
 		view.Accounts[i].claudeAccount = list.Accounts[i]

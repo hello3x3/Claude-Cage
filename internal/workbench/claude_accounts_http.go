@@ -58,6 +58,8 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	var err error
 	switch input.Action {
+	case "default":
+		err = s.setDefaultAccount(r.Context(), input.ID)
 	case "preview_rebind", "rebind":
 		var preview *claudeReplacement
 		preview, err = s.rebindClaudeAccount(r.Context(), input)
@@ -374,6 +376,9 @@ func (s *Server) deleteClaudeAccount(ctx context.Context, id string) (claudeAcco
 		list.RestoredDefault.AccountID = ""
 	}
 	list.Accounts = slices.DeleteFunc(list.Accounts, func(item claudeAccount) bool { return item.ID == id })
+	if len(list.Accounts) == 0 && list.DefaultAccount != "auto" {
+		list.DefaultAccount, list.DefaultFromLogin = "", false
+	}
 	if removed.Email != "" {
 		list.dismissDefault(claudeIdentityHash(removed.Email, removed.Organization))
 	}

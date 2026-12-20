@@ -73,23 +73,27 @@ test("Linux forwards web links once and keeps the popup and its opener out of th
   assert.equal(JSON.parse(await readFile("/home/cage-browser/homepage.json", "utf8")).url, url);
   assert.deepEqual((await call("tabs")).tabs, []);
   const stream = await fetch(base + "events", { headers, signal: AbortSignal.timeout(15000) });
-  await call("new", { url, desktopPID: 1234 });
-  let handle, pending = "";
+  const requests = [
+    { url, desktopPID: 1234 },
+    { url: "https://claude.com/cai/oauth/authorize?state=fixture", terminal: "b".repeat(32) },
+  ];
+  for (const request of requests) await call("new", request);
+  const received = [];
+  let pending = "";
   for await (const chunk of stream.body.pipeThrough(new TextDecoderStream())) {
     const events = (pending + chunk).split("\n\n");
     pending = events.pop();
-    const linkEvent = events.find(event => event.startsWith("event: browser-link\ndata: "));
-    if (linkEvent) {
-      handle = JSON.parse(linkEvent.split("data: ")[1]);
-      break;
+    for (const event of events) {
+      if (!event.startsWith("event: browser-link\ndata: ")) continue;
+      const handle = JSON.parse(event.split("data: ")[1]);
+      assert.deepEqual(Object.keys(handle), ["id"]);
+      received.push(await call("take-link", handle));
+      await assert.rejects(call("take-link", handle), /Expired link/);
     }
+    if (received.length >= requests.length) break;
   }
-  assert.ok(handle, "missing browser link");
-  assert.deepEqual(Object.keys(handle), ["id"]);
-  const link = await call("take-link", handle);
-  assert.equal(link.url, url);
-  assert.equal(link.desktopPID, 1234);
-  await assert.rejects(call("take-link", handle), /Expired link/);
+  assert.deepEqual(received, requests);
+  const [link] = received;
   assert.equal(visits, 0, "the editor must not open the homepage or consume the link");
 
   // Use a separate, disposable Firefox profile for the receiver. Only the
