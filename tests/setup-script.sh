@@ -64,17 +64,23 @@ fi
 # Exercise the real package transaction without installing on the host.
 # Standalone runs have no build revision and always execute the stage.
 eval "$(awk '/^setup_(done|finished)\(\) \{/,/^}/' "$SETUP_SH")"
-chromium_block="$(awk '/^if \[\[ "\$INSTALL_CHROMIUM" == "1" \]\]/,/^fi$/' "$SETUP_SH")"
-chromium_install="$(
-  INSTALL_CHROMIUM=1 CLAUDE_CAGE=1
-  sudo() { :; }
+firefox_block="$(awk '/^if \[\[ "\$INSTALL_FIREFOX" == "1"/,/^fi$/' "$SETUP_SH")"
+firefox_install="$(
+  set -e
+  source "$SELF_DIR/internal/cage/tool-versions.env"
+  source "$SELF_DIR/internal/cage/guest-tools.sh"
+  INSTALL_FIREFOX=1 CLAUDE_CAGE=1
+  dpkg-query() { return 1; }
+  apt-cache() { echo "  Candidate: 153.9.0esr-1~deb13u1"; }
+  cage_firefox_ready() { return 0; }
+  sudo() { cat >/dev/null; printf 'pin: %s\n' "${!#}"; }
   apt_get() { printf 'install: %s\n' "$*"; }
-  cage_cache_chromium() { printf 'cache: %s\n' "$*"; }
-  eval "$chromium_block"
+  cage_cache_firefox() { printf 'cache: %s\n' "$*"; }
+  eval "$firefox_block"
 )"
-case "$chromium_install" in
-  *'install: install -y --no-install-recommends chromium chromium-l10n '*) pass "Chromium explicitly installs its language packs";;
-  *) fail "Chromium install omits language packs: $chromium_install";;
+case "$firefox_install" in
+  *'pin: /etc/apt/preferences.d/'*'install: install -y --no-install-recommends --no-remove firefox-esr '*) pass "the browser transaction installs Firefox ESR";;
+  *) fail "Firefox ESR not installed: $firefox_install";;
 esac
 
 # Behind a proxy, sudo must keep the proxy settings Lima puts in the guest's

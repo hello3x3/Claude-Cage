@@ -147,6 +147,33 @@ def subject(summary):
     return hashlib.sha256(f"{email}\n{organization}".encode()).hexdigest()
 
 
+def rebind_login(binary, base, expected):
+    """Keep the new Claude login and local history, not unrelated service grants."""
+    config = config_directory(base)
+    path = config / ".credentials.json"
+    if base.name == DEFAULT or not re.fullmatch("[0-9a-f]{64}", expected) or any(linked(p) for p in (base, config, path)):
+        raise ValueError("invalid profile")
+    env = cli_environment(base)
+    original, data = json_snapshot(path)
+    current = identity(binary, env, Path.home())
+    if subject(current) != expected:
+        return {"logged_in": False}
+    # A platform-managed login has no file-backed service grants to separate.
+    if original is None:
+        return current
+    if not data or not isinstance(data.get("claudeAiOauth"), dict):
+        raise ValueError("unknown credential format")
+    oauth = data.pop("claudeAiOauth")
+    if not data:
+        return current
+    # The private backup is outside the active config. Never duplicate the new
+    # subscription token there or send any credential to the controller.
+    if not replace_json(path, {"claudeAiOauth": oauth}, original, base / "private-grants",
+                        backup_data=json_bytes(data)):
+        raise ValueError("login changed")
+    return identity(binary, env, Path.home())
+
+
 def recover_login(binary, target, source_id, expected, *, archive=False):
     """Recover a missing file-backed login without moving an account's history."""
     if target.name == DEFAULT or (source_id == DEFAULT and not archive) or source_id == target.name:
@@ -375,16 +402,21 @@ def save_usage(base, data, expected, confirm_subject, query_started=None, deadli
         for key in ("five_hour", "seven_day"):
             old = previous.get(key)
             new = valid_window(rate.get(key), now)
-            # A redraw of an older terminal must not roll back the more recent
-            # account window observed in another conversation.
-            redraw = query_started is None and old and new and all(old[field] == new[field] for field in ("resets_at", "used_percentage"))
-            older = old and new and (0 < new["resets_at"] < old["resets_at"] or
-                    (query_started is None and old["resets_at"] == new["resets_at"] and new["used_percentage"] < old["used_percentage"]))
-            if old and (not new or redraw or older or (query_started is not None and old["observed_at"] > query_started)):
-                windows[key] = old
-            elif new:
+            # A passive terminal can redraw an older window. A fresh usage
+            # query can correct the reset in either direction, unless another
+            # reading arrived while the query was running.
+            if old and new:
+                if query_started is not None:
+                    if old["observed_at"] > query_started:
+                        new = None
+                elif (0 < new["resets_at"] < old["resets_at"] or
+                      (old["resets_at"] == new["resets_at"] and new["used_percentage"] <= old["used_percentage"])):
+                    new = None
+            if new:
                 windows[key] = {**new, "observed_at": now}
                 changed = True
+            elif old:
+                windows[key] = old
         # A user can run /login in an open Claude process. Ask the CLI for
         # its identity on changed readings only; never infer it from a path.
         if changed and expected and confirm_subject() == expected:
@@ -741,7 +773,7 @@ def bytes_digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def replace_json(path, data, original, backup):
+def replace_json(path, data, original, backup, *, backup_data=None):
     """Atomically publish JSON unless another writer changed the file since it was read."""
     try:
         current = path.read_bytes()
@@ -750,7 +782,8 @@ def replace_json(path, data, original, backup):
     if current != original:
         return False
     backup_prefix = backup
-    created_backup = write_backup_bytes(backup_prefix, original) if original is not None else None
+    saved = original if backup_data is None else backup_data
+    created_backup = write_backup_bytes(backup_prefix, saved) if saved is not None else None
     path.parent.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as stream:
         stream.write(json_bytes(data))
@@ -2731,10 +2764,15 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
                 return 0
             raise ValueError("not the default subscription configuration")
     binary = os.environ.get("CAGE_CLI_BINARY") if os.name == "nt" else shutil.which("claude", path=env["PATH"])
-    if not binary:
+    if not binary or _runtime["incomplete_claude_launcher"](binary):
         if _runtime["claude_installing"]():
             raise ClaudeCLIInstalling("Claude is being installed")
         raise ClaudeCLINotInstalled("Claude is not installed")
+    if mode == "rebind-login":
+        if len(rest) != 1:
+            raise ValueError("expected identity required")
+        print(json.dumps(rebind_login(binary, base, rest[0])))
+        return 0
     if mode == "archive-login":
         # Only authentication follows a user who signs into a different account.
         if len(rest) != 2 or base.name == DEFAULT or base.name == rest[0]:
@@ -2796,8 +2834,7 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
                 os.chmod(opener_dir, PRIVATE_MODE)
                 os.symlink(launcher_path, Path(opener_dir) / "xdg-open")
                 env["PATH"] = opener_dir + (os.pathsep + env["PATH"] if env.get("PATH") else "")
-        # Set the handler before spawning so SSH/window closure also disposes
-        # the ephemeral browser and its cookies.
+        # A disconnected PTY still needs to finish its own login request.
         def interrupted(_signum, _frame):
             raise KeyboardInterrupt()
         if hasattr(signal, "SIGHUP"):
@@ -2816,6 +2853,18 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
     if mode in ("run", "native"):
         if os.name != "nt" and (owner_args or scoped or sys.platform == "darwin"):
             env["BROWSER"] = _runtime["launcher"](scoped or OPEN, executable=True, arguments=owner_args, login_config=config_directory(base))
+            if sys.platform.startswith("linux") and owner_args and scoped:
+                # The interactive CLI may invoke xdg-open directly too. The
+                # launcher directory is private and keyed by the launcher body.
+                directory = Path(env["BROWSER"]).with_suffix(".d")
+                directory.mkdir(mode=PRIVATE_MODE, exist_ok=True)
+                opener = directory / "xdg-open"
+                try:
+                    opener.symlink_to(env["BROWSER"])
+                except FileExistsError:
+                    if opener.resolve() != Path(env["BROWSER"]).resolve():
+                        raise ValueError("browser launcher conflict")
+                env["PATH"] = str(directory) + os.pathsep + env.get("PATH", "")
         # Like Desktop, the native CLI must see the account's shared defaults
         # through its profile even for subcommands that accept no extra flags.
         shared_profile_resources(base, desktop=(mode == "native"))

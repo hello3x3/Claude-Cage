@@ -314,3 +314,70 @@ test("a reader racing the application's read still completes once", async (t) =>
   p.fence("cage-paste-1-keys");
   await result;
 });
+
+test("relay commit waits behind earlier input and completes before Enter", async (t) => {
+  const RFB = await loadRFB(t);
+  if (!RFB) return;
+  const p = paste(RFB);
+  t.after(p.restore);
+  let release;
+  const requests = [];
+  const desktop = desktopTextInput(p.rfb, value => {
+    requests.push(value);
+    if (value.mode === "commit") return new Promise(resolve => { release = () => resolve({ available: true }); });
+    return Promise.resolve({ available: true, context: "field" });
+  }, () => true, () => false);
+  const result = desktop.insert("Я");
+  p.rfb.sendKey(0xff0d, "Enter", true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests, []);
+  p.fence("cage-input-1");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests.map(v => v.mode), ["status", "begin", "commit"]);
+  assert.deepEqual(p.keys, []);
+  release();
+  await result;
+  await p.rfb._cageInputChain;
+  assert.deepEqual(p.keys, [[0xff0d, true]]);
+});
+
+test("fine Firefox wheel starts on a short drag and batches each burst into one write", async t => {
+  const RFB = await loadRFB(t);
+  if (!RFB) return;
+  const writes = [];
+  let bytes = [], divisor = 10;
+  const rfb = Object.assign(Object.create(RFB.prototype), {
+    _canvas: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 480 }) },
+    _display: { absX: x => x, absY: y => y },
+    _sock: {
+      sQpush8: b => bytes.push(b), sQpush16: n => bytes.push(n >> 8, n & 255),
+      flush() { writes.push(bytes); bytes = []; },
+    },
+    _rfbConnectionState: "connected", _mouseMoveTimer: null,
+    _cageWheelDivisor: () => divisor, _fineX: 0, _fineY: 0, _accumulatedWheelDeltaX: 0, _accumulatedWheelDeltaY: 0,
+  });
+  const wheel = (deltaY, extra) => rfb._handleWheel({
+    deltaMode: 0, deltaX: 0, deltaY, buttons: 0, clientX: 10, clientY: 20,
+    preventDefault() {}, stopPropagation() {}, ...extra,
+  });
+  const down = [5, 16, 0, 10, 0, 20, 5, 0, 0, 10, 0, 20];
+  wheel(4);
+  assert.deepEqual(writes.splice(0).flat(), down);
+  wheel(53);
+  assert.deepEqual(writes.shift(), Array(9).fill(down).flat());
+  wheel(-6);
+  assert.equal(writes.shift()[1], 8);
+  wheel(3, { deltaMode: 1 });
+  assert.deepEqual(writes.shift(), Array(10).fill(down).flat());
+  wheel(100, { ctrlKey: true, wheelDeltaY: -120 });
+  assert.deepEqual(writes.splice(0).flat(), down, "zoom remains a single notch");
+  wheel(0, { deltaX: 14.25 });
+  assert.equal(writes.shift()[1], 64);
+  wheel(6);
+  assert.deepEqual(writes.shift(), down, "half a step left on X must not reverse on a vertical swipe");
+  divisor = 0;
+  wheel(20);
+  assert.equal(writes.length, 0, "Desktop keeps its regular step");
+  wheel(30);
+  assert.deepEqual(writes.splice(0).flat(), down);
+});

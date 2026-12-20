@@ -114,6 +114,7 @@ export function SettingsPanel({
   workspace = "",
   onClose,
   onSaved,
+  onBrowserHome,
   onConfirm,
   initialSection = "keyboard",
 }) {
@@ -132,6 +133,7 @@ export function SettingsPanel({
     [staticDraftOffer, setStaticDraftOffer] = useState(false),
     [jobId, setJobId] = useState(""),
     [submitting, setSubmitting] = useState(false);
+  const homeChanged = draft.browser_home_url !== current.browser_home_url;
   const localMacVM = Boolean(status.local_vm_storage) && !isRemoteClient() && getClientContext().server_platform === "darwin";
   const settingsSnapshot = (value) => {
     const copy = {
@@ -140,6 +142,7 @@ export function SettingsPanel({
       exit_policy: canonicalExitPolicy(value.exit_policy),
     };
     if (!copy.egress_interface) delete copy.egress_interface;
+    if (!copy.auto_dismiss_host_terminals) delete copy.auto_dismiss_host_terminals;
     return JSON.stringify(copy);
   };
   const changed = settingsSnapshot(draft) !== settingsSnapshot(current);
@@ -180,7 +183,7 @@ export function SettingsPanel({
       return;
     }
     if (
-      (!changed && !accountDirty && !proxyDirty && !resourceDirty) ||
+      (!changed && !homeChanged && !accountDirty && !proxyDirty && !resourceDirty) ||
       (await onConfirm({
         title: "放弃尚未保存的修改？",
         body: "当前环境不会改变。关闭后会丢弃这次表单修改。",
@@ -497,7 +500,7 @@ export function SettingsPanel({
                           onChange={(e) => update("dns_public_fallback", e.target.checked)}
                         />
                       </label>
-                      <label className="settings-row settings-switch-row" title={tr("默认关闭。仅当所选代理出口会中断 curl 的 TLS 1.3 握手、导致安装或工具下载失败时开启；不影响正常浏览与对话连接。")}>
+                      <label className="settings-row settings-switch-row" title={tr("默认关闭。仅当所选代理中断 curl 的 TLS 1.3 握手，导致安装或工具下载失败时开启。不影响 APT 下载、浏览或对话。")}>
                         <span className="settings-row-copy">
                           <strong>{tr("安装与工具下载兼容模式（限制 curl 最高使用 TLS 1.2）")}</strong>
                         </span>
@@ -717,6 +720,20 @@ export function SettingsPanel({
                 <div className="settings-card">
                   <LanguageSettings row />
                   <div className="settings-row">
+                    <label htmlFor="browser-home">{tr("新标签页地址")}</label>
+                    <input id="browser-home" type="url" disabled={busy} value={draft.browser_home_url || ""}
+                      onChange={event => update("browser_home_url", event.target.value)} />
+                    {homeChanged && <button type="button" disabled={busy} onClick={async () => {
+                      setSubmitting(true);
+                      try {
+                        const result = await api("/browser/preferences", { browser_home_url: draft.browser_home_url });
+                        update("browser_home_url", result.browser_home_url);
+                        onBrowserHome(result);
+                      } catch (error) { setError(error.message); }
+                      finally { setSubmitting(false); }
+                    }}>{tr("保存")}</button>}
+                  </div>
+                  <div className="settings-row">
                     <div className="settings-row-copy">
                       <strong>{tr("时间显示格式")}</strong>
                     </div>
@@ -756,14 +773,6 @@ export function SettingsPanel({
                   </div>
                 </div>
                 <div className="settings-card">
-                  {typeof current.reuse_claude_login === "boolean" && <label className="settings-row settings-switch-row" title={tr("每次授权使用独立的浏览器会话。关闭后可复用登录状态。")}>
-                    <span className="settings-row-copy">
-                      <strong>{tr("使用无痕标签页登录 Claude")}</strong>
-                      <small>{tr("每次授权使用独立的浏览器会话。关闭后可复用登录状态。")}</small>
-                    </span>
-                    <input type="checkbox" role="switch" checked={!draft.reuse_claude_login}
-                      onChange={(event) => update("reuse_claude_login", !event.target.checked)} />
-                  </label>}
                   {typeof current.balanced_display === "boolean" && <label className="settings-row settings-switch-row" title={tr("降低浏览器和 Claude Desktop 的清晰度，Linux 环境同时减少 Claude Desktop 的动效。下次启动环境时生效。")}>
                     <span className="settings-row-copy">
                       <strong>{tr("优先流畅")}</strong>
@@ -786,6 +795,14 @@ export function SettingsPanel({
                     </span>
                     <input type="checkbox" role="switch" checked={Boolean(draft.transfer_allow_unclean)}
                       onChange={(event) => update("transfer_allow_unclean", event.target.checked)} />
+                  </label>
+                  <label className="settings-row settings-switch-row">
+                    <span className="settings-row-copy">
+                      <strong>{tr("本机启动的 Claude 正常退出后关闭标签")}</strong>
+                      <small>{tr("默认关闭。停止、断开连接或锁定时保留已结束的标签。")}</small>
+                    </span>
+                    <input type="checkbox" role="switch" checked={Boolean(draft.auto_dismiss_host_terminals)}
+                      onChange={(event) => update("auto_dismiss_host_terminals", event.target.checked)} />
                   </label>
                 </div>
                 <h4>{tr("键盘习惯")}</h4>

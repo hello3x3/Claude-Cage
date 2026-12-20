@@ -3,6 +3,7 @@ set -eu
 login="${LOGIN_ID:-}"
 route=""
 account=""
+desktop_pid=""
 while [ "$#" -ge 3 ]; do
   case "$1" in
     --login-id|--account-id|--route-id) ;;
@@ -21,7 +22,7 @@ if [ "${1:-}" = --stdin ]; then set -- "$(cat)"; fi
 
 # sudo records its arguments in the system journal. Send the URL on stdin.
 browser_request() {
-  # Chromium already runs as cage-browser, whose sudo rules intentionally do
+  # Firefox already runs as cage-browser, whose sudo rules intentionally do
   # not allow running arbitrary commands (even as itself).
   if [ "$(id -un)" = cage-browser ]; then
     /usr/bin/node "$@"
@@ -34,9 +35,9 @@ send_browser_request() {
   printf '%s' "${2:-}" | browser_request --input-type=module -e '
 import {readFileSync} from "node:fs";
 const {token}=JSON.parse(readFileSync("/etc/workbench/browser-control.json","utf8"));
-const response=await fetch("http://127.0.0.1:18500"+process.argv[1],{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({url:readFileSync(0,"utf8"),login:process.argv[2],route:process.argv[3] || undefined,account:process.argv[4] || undefined})});
+const response=await fetch("http://127.0.0.1:18500"+process.argv[1],{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({url:readFileSync(0,"utf8"),login:process.argv[2],route:process.argv[3] || undefined,account:process.argv[4] || undefined,desktopPID:Number(process.argv[5]) || undefined})});
 if(!response.ok){console.error(await response.text().catch(()=>""));process.exit(1);}
-' "$1" "${3:-}" "${4:-}" "${5:-}"
+' "$1" "${3:-}" "${4:-}" "${5:-}" "$desktop_pid"
 }
 
 is_claude_desktop_update_url() {
@@ -86,6 +87,11 @@ if [ -z "$route$account$login" ]; then
   esac
 fi
 case "${1:-}" in
+  --account-browser)
+    [ -n "$account" ] && [ -z "$login$route" ] && [ "$#" = 1 ] || exit 2
+    send_browser_request /account-browser "" "" "" "$account"
+    exit $?
+    ;;
   --desktop-update)
     [ -z "$route$account$login" ] && [ "$#" = 1 ] || exit 2
     send_browser_request /desktop-update "" "" "" ""
@@ -100,7 +106,7 @@ case "${1:-}" in
     exec sudo -n -H -u cage /usr/local/bin/tailnet --browser-return
     ;;
   claude://*)
-    sudo -u cage /usr/local/libexec/claude-desktop-open "$1"
+    printf '%s' "$1" | sudo -u cage /usr/local/libexec/claude-desktop-open --stdin
     # Publish focus only after the running application accepted the handoff.
     # The browser service never receives the login URL or its credentials.
     set -- /desktop-focus
@@ -123,18 +129,17 @@ case "${1:-}" in
       fi
     fi
     if [ -z "$route$account$login" ] && [ -s "${XDG_RUNTIME_DIR:-/nonexistent}/account-scope" ]; then
-      read -r owner mode _ < "$XDG_RUNTIME_DIR/account-scope"
+      read -r owner _ < "$XDG_RUNTIME_DIR/account-scope"
       case "$owner" in ''|*[!a-f0-9]*) exit 2 ;; esac
       [ "${#owner}" = 24 ] || exit 2
       account=$owner
-      if [ "$mode" = node ]; then
-        printf '%s' "$1" | "/usr/local/lib/account-routes/$owner/open" --account-id "$owner" --stdin
-        exit $?
-      fi
     fi
     if [ -n "$login" ]; then
       set -- /login-open "$1" "$login"
     else
+      if [ "${XDG_RUNTIME_DIR:-}" -ef /run/desktop-session ] && [ -s /run/desktop-session/app-pid ]; then
+        read -r desktop_pid < /run/desktop-session/app-pid
+      fi
       set -- /new "$1"
     fi
     ;;

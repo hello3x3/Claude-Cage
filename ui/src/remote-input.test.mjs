@@ -108,7 +108,8 @@ function fixture(native = false, browserComposition = false, options = {}) {
     nativeAvailable: () => native,
     getKeycode: (e) => e.code,
     getKeysym: (e) =>
-      ({ Shift: e.code === "ShiftRight" ? 0xffe2 : 0xffe1, Control: 0xffe3, Alt: 0xffe9, Meta: 0xffeb, Enter: 0xff0d })[e.key] ??
+      ({ Shift: e.code === "ShiftRight" ? 0xffe2 : 0xffe1, Control: 0xffe3, Alt: 0xffe9, Meta: 0xffeb, Enter: 0xff0d,
+        ArrowLeft: 0xff51, ArrowRight: 0xff53, Backspace: 0xff08, Delete: 0xffff })[e.key] ??
       (e.key.length === 1 ? e.key.codePointAt(0) : null),
     Keysyms: {
       lookup: (codepoint) =>
@@ -326,6 +327,20 @@ test("web workbench reads the clipboard for non-Latin paste without a native bri
     assert.equal(e.defaultPrevented, true);
     assert.equal(f.reads(), 1);
     assert.deepEqual(f.pastes, ["中文🙂"]);
+  } finally { f.controller.dispose(); }
+});
+
+test("a paste waits for clipboard sync and refuses another field at the same coordinates", async () => {
+  let context = "a".repeat(32);
+  const f = fixture(true, false, {
+    clipboardActive: () => true,
+    caretRect: async () => ({ available: true, context, rect: [16, 24, 1, 24] }),
+    syncClipboard: async () => { context = "b".repeat(32); },
+  });
+  try {
+    await f.controller.readAndPaste();
+    assert.ok(!f.keys.some(([, code]) => code === "KeyV"));
+    assert.ok(f.statuses.some(text => text.includes("粘贴位置已切换")));
   } finally { f.controller.dispose(); }
 });
 
@@ -1271,6 +1286,56 @@ test("Mac mode passes Option straight through", () => {
     assert.deepEqual(f.keys, []);
   } finally {
     f.controller.dispose();
+  }
+});
+
+test("Mac word editing works when Option was pressed before focus, including repeat and selection", () => {
+  const f = fixture();
+  const leaked = [];
+  f.doc.addEventListener("keyup", e => leaked.push(e.code));
+  try {
+    for (const [key, sym] of [["ArrowLeft", 0xff51], ["ArrowRight", 0xff53], ["Backspace", 0xff08], ["Delete", 0xffff]]) {
+      const selection = key.startsWith("Arrow");
+      const mods = { altKey: true, shiftKey: selection };
+      const chord = [[0xffe3, "ControlLeft", true], ...(selection ? [[0xffe1, "ShiftLeft", true]] : []),
+        [sym, key, true], [sym, key, false], ...(selection ? [[0xffe1, "ShiftLeft", false]] : []), [0xffe3, "ControlLeft", false]];
+      assert.ok(f.key("keydown", key, key, mods).defaultPrevented);
+      f.key("keydown", key, key, { ...mods, repeat: true });
+      f.key("keyup", key, key, mods);
+      assert.deepEqual(f.keys.splice(0), [...chord, ...chord]);
+    }
+    assert.deepEqual(leaked, []);
+  } finally { f.controller.dispose(); }
+});
+
+test("word editing preserves non-Mac keys, IME, Ctrl+Option and Shift+Option deletion", () => {
+  const f = fixture();
+  try {
+    for (const extra of [{ ctrlKey: true }, { isComposing: true }, { keyCode: 229 }, { shiftKey: true }])
+      f.key("keydown", "Backspace", "Backspace", { altKey: true, ...extra });
+    f.setMode("native");
+    f.key("keydown", "ArrowLeft", "ArrowLeft", { altKey: true });
+    assert.deepEqual(f.keys, []);
+  } finally { f.controller.dispose(); }
+});
+
+test("blur or release during word editing cannot reapply Option to the next session", () => {
+  for (const finish of ["blur", "keyup", "deactivate"]) {
+    const f = fixture();
+    try {
+      f.key("keydown", "Alt", "AltLeft", { metaKey: true, altKey: true });
+      f.key("keydown", "ArrowRight", "ArrowRight", { altKey: true });
+      f.key("keyup", "ArrowRight", "ArrowRight", { altKey: true });
+      assert.deepEqual(f.keys.splice(0), [
+        [0xffe9, "AltLeft", true], [0xffe3, "ControlLeft", true], [0xffe9, "AltLeft", false],
+        [0xff53, "ArrowRight", true], [0xff53, "ArrowRight", false], [0xffe3, "ControlLeft", false],
+      ]);
+      if (finish === "blur") f.win.dispatchEvent(new Event("blur"));
+      else if (finish === "keyup") f.key("keyup", "Alt", "AltLeft");
+      else f.controller.deactivate();
+      f.key("keydown", "v", "KeyV", { altKey: true });
+      assert.deepEqual(f.keys, [], finish);
+    } finally { f.controller.dispose(); }
   }
 });
 

@@ -57,10 +57,12 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 		return nil, nil, errors.New("配置为空或超过 8 MiB")
 	}
 	var input struct {
+		Hosts     NodeHosts        `yaml:"hosts"`
 		Proxies   []map[string]any `yaml:"proxies"`
 		Payload   []map[string]any `yaml:"payload"`
 		Groups    []map[string]any `yaml:"proxy-groups"`
 		Providers yaml.Node        `yaml:"proxy-providers"`
+		Outbounds yaml.Node        `yaml:"outbounds"`
 	}
 	yamlErr := UnmarshalClashConfig(data, &input)
 	var proxies []map[string]any
@@ -76,9 +78,14 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 		presetReasons = append(presetReasons, inlineReasons...)
 	}
 	if len(proxies) == 0 {
+		if yamlErr == nil && input.Outbounds.Kind == yaml.SequenceNode {
+			return nil, nil, errors.New("暂不支持直接导入含 outbounds 的原生 JSON。粘贴 v2rayN 导出的节点分享链接（每行一个），或导入 Clash/Mihomo YAML。")
+		}
 		// Share-link lists, plain or Base64, are a YAML scalar or an error.
 		if links, reasons, ok := shareLinkNodes(data); ok {
 			proxies, presetReasons, input.Groups = links, reasons, nil
+		} else if nodes, reasons, ok := quantumultNodes(data); ok {
+			proxies, presetReasons, input.Groups = nodes, reasons, nil
 		} else if yamlErr != nil {
 			return nil, nil, errors.New("无法读取订阅内容：需要 Clash/Mihomo YAML、分享链接列表或其 Base64 编码")
 		}
@@ -98,7 +105,7 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 	for i, p := range proxies {
 		// Canonicalize only fields Cage reads or rewrites. Protocol parameters
 		// and opaque maps such as HTTP headers belong to the bundled core.
-		keyErrors[i] = normalizeImportKeys(p, "name", "type", "server", "udp", "dialer-proxy")
+		keyErrors[i] = normalizeImportKeys(p, "name", "type", "server", "port", "udp", "dialer-proxy")
 		name, _ := p["name"].(string)
 		counts[name]++
 	}
@@ -150,9 +157,6 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 			issue.Reason = peerErr.Error()
 		case len(server) > 253 || len(servers) == 0 || (typ != "wireguard" && server == ""):
 			issue.Reason = "节点服务器缺失或过长"
-		case local.containsNode(server, servers):
-			localCount++
-			issue.Reason = ErrLocalProxyNode.Error()
 		default:
 			if err := normalizeProxyUserID(p); err != nil {
 				issue.Reason = err.Error()
@@ -172,6 +176,18 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 				}
 			}
 			defaultRealityFingerprint(p)
+		}
+		if issue.Reason == "" {
+			// Check local addresses after IDNA conversion. Keep checking an
+			// inactive WireGuard top-level address as well as all its peers.
+			if err := normalizeImportedEndpoints(p); err != nil {
+				issue.Reason = err.Error()
+			} else if local.containsNode(server, nodeServers(p)) {
+				localCount++
+				issue.Reason = ErrLocalProxyNode.Error()
+			} else if err := input.Hosts.apply(p); err != nil {
+				issue.Reason = err.Error()
+			}
 		}
 		issues[i] = issue
 		if issue.Reason != "" {
@@ -406,7 +422,7 @@ func inlineProviderNodes(node *yaml.Node) ([]map[string]any, []string) {
 			reason := ""
 			if !ok {
 				reason = "inline provider 设置了 override 或过滤规则，暂不支持；请展开为顶层 proxies 后再导入"
-			} else if (prefix != "" || suffix != "") && normalizeImportKeys(p, "name", "server") == nil {
+			} else if (prefix != "" || suffix != "") && normalizeImportKeys(p, "name", "server", "type") == nil {
 				name, _ := p["name"].(string)
 				server, _ := p["server"].(string)
 				// Keep subscription notices recognizable for redaction, and bound
@@ -465,23 +481,27 @@ func optionKey(key string) string {
 	return strings.ToLower(strings.ReplaceAll(key, "_", "-"))
 }
 
-// Some subscriptions encode notices as proxies at this exact endpoint.
-// Require both signals; the endpoint and descriptive names are valid on their own.
+// Require a known notice label as well as a placeholder endpoint. Real
+// CDN nodes can share 1.1.1.1:443, so require explicit non-TLS VLESS there.
 func subscriptionNoticeLabel(name, server string, config map[string]any) string {
-	if server != "8.8.8.8" {
-		return ""
-	}
-	foundPort := false
-	for key, value := range config {
-		if !strings.EqualFold(key, "port") {
-			continue
-		}
-		if foundPort || (value != 8 && value != "8") {
+	var port int
+	switch server {
+	case "8.8.8.8":
+		port = 8
+	case "1.1.1.1":
+		tls := importKeys(config, "tls")
+		if config["type"] != "vless" || len(tls) != 1 || config[tls[0]] != false {
 			return ""
 		}
-		foundPort = true
+		port = 443
+	default:
+		return ""
 	}
-	if !foundPort {
+	ports := importKeys(config, "port")
+	if len(ports) != 1 {
+		return ""
+	}
+	if value := config[ports[0]]; value != port && value != strconv.Itoa(port) {
 		return ""
 	}
 	name = strings.TrimSpace(name)
@@ -491,7 +511,7 @@ func subscriptionNoticeLabel(name, server string, config map[string]any) string 
 	if i := strings.IndexAny(name, ":："); i >= 0 {
 		label := strings.TrimSpace(name[:i])
 		switch label {
-		case "剩余流量", "距离下次重置剩余", "套餐到期", "官网":
+		case "剩余流量", "距离下次重置剩余", "套餐到期", "官网", "当前入口":
 			return label
 		}
 	}

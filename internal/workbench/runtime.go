@@ -15,6 +15,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestos"
@@ -22,7 +23,6 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/hostimage"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
-	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 )
 
@@ -153,14 +153,10 @@ func (s *Server) attach() error {
 	} else if !s.vmRunning() {
 		return errors.New("环境尚未启动")
 	}
-	s.mu.Lock()
-	reuseLogin := s.preferences.ReuseClaudeLogin
-	s.mu.Unlock()
-	snapshot := linuxLoginPreferences(reuseLogin) + "\n" + guestConnectionSnapshot
+	snapshot := guestConnectionSnapshot
 	b, err := s.guest(ctx, snapshot)
 	if err != nil && ctx.Err() == nil && guestProbeTransportLost(classifyGuestProbeError(ctx, err)) {
-		// The login preference is idempotent. A new connection can read the
-		// snapshot after the first SSH process exited before returning it.
+		// Retry the read if SSH closed before returning the snapshot.
 		select {
 		case <-ctx.Done():
 			err = ctx.Err()
@@ -281,6 +277,7 @@ func (s *Server) monitor(ctx context.Context) {
 
 func (s *Server) runEnvironmentMonitorTick(skipped, healthFailures *int) {
 	timing := s.startMonitorTiming()
+	healthy := false
 	if s.op.TryLock() {
 		*skipped = 0
 		if !s.busy() {
@@ -293,6 +290,7 @@ func (s *Server) runEnvironmentMonitorTick(skipped, healthFailures *int) {
 				_ = s.attach()
 			} else {
 				s.monitorHealthTick(token, healthFailures)
+				healthy = *healthFailures == 0
 			}
 			timing.stage("environment_health")
 		} else {
@@ -305,6 +303,9 @@ func (s *Server) runEnvironmentMonitorTick(skipped, healthFailures *int) {
 	}
 	timing.stages = append(timing.stages, fmt.Sprintf("consecutive_lock_skips=%d", *skipped))
 	s.recordMonitorTiming("environment", timing)
+	if healthy {
+		s.trimIdleBrowser(s.lifetimeContext())
+	}
 }
 
 func (s *Server) runCage(args ...string) error {
@@ -332,7 +333,7 @@ func (s *Server) runCage(args ...string) error {
 			cmd.Dir = s.profile
 		}
 	}
-	cmd.Env = append(vm.ChildEnv(), cage.ConfigEnv+"="+s.configPath)
+	cmd.Env = append(workloadChildEnv(), cage.ConfigEnv+"="+s.configPath)
 	execution := s.jobs.execution()
 	if len(args) == 1 && args[0] == "setup" {
 		cmd.Env = append(cmd.Env, "CAGE_SETUP_PROGRESS=1")
@@ -358,7 +359,7 @@ func (s *Server) runCage(args ...string) error {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return context.Canceled
 		}
-		action := map[string]string{"setup": "准备 Linux 环境", "vm-start": "启动环境", "down": "停止环境", "stop": "停止环境"}[args[0]]
+		action := map[string]string{"setup": "准备 Linux 环境", "vm-start": "启动环境", "container-runtime": "启动环境", "down": "停止环境", "stop": "停止环境"}[args[0]]
 		if action == "" {
 			action = "执行环境操作"
 		}
@@ -431,6 +432,45 @@ func (s *Server) startEnvironment(syncTimezone bool) error {
 	return s.startEnvironmentDisk(syncTimezone, false)
 }
 
+// Startup and component updates can both follow a controller handoff. The
+// guest survives that handoff, but the old controller stops its proxy.
+func (s *Server) prepareEnvironmentProxy(reconnectContainer bool) (cage.Config, error) {
+	cfg, err := loadConfig(s.configPath)
+	if err != nil {
+		return cfg, err
+	}
+	p, err := managedproxy.Applied(s.profile, cfg.ProxyURL, cfg.ProxyRevision)
+	if err != nil {
+		_ = s.closeProxyGate(err.Error())
+		return cfg, err
+	}
+	name, err := s.proxyEgressInterface(s.operationContext())
+	if err != nil {
+		_ = s.closeProxyGate(err.Error())
+		return cfg, err
+	}
+	// Restore the isolated container worker and its closed gate first.
+	if reconnectContainer {
+		if err := cfg.CheckRunning(filepath.Join(s.profile, "state")); err != nil {
+			return cfg, err
+		}
+		s.setMessage("正在启动并检查环境…")
+		if err := s.runCage("container-runtime", "start"); err != nil {
+			return cfg, err
+		}
+	}
+	configPath := filepath.Join(managedproxy.Dir(s.profile), "config.yaml")
+	if managedproxy.BindingMatches(configPath, name) && !proxyDNSOutdated(p, cfg) && proxyCoreRunning(s.operationContext(), s.profile, p) {
+		return cfg, nil
+	}
+	// Each restart changes the revision. Sync it behind the closed gate;
+	// only a full check after guest services attach may authorize traffic.
+	if err := s.applyProxy(p, cfg, proxyApplyOptions{checkAfterAttach: true}); err != nil {
+		return cfg, err
+	}
+	return loadConfig(s.configPath)
+}
+
 func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 	s.desktopViews.reset()
 	s.browserViews.reset()
@@ -460,9 +500,10 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 			return errors.New("请从首次安装入口完成本机系统材料准备")
 		}
 	}
-	if _, err := validateWorkspace(s.environmentDir(), s.profile); err != nil {
+	if _, err := desktopclient.ValidateWorkspace(s.environmentDir(), s.profile); err != nil {
 		return err
 	}
+	reconnectContainer := false
 	if containerenv.Configured(s.profile) {
 		environment, err := containerenv.Load(s.profile)
 		if err != nil {
@@ -480,6 +521,7 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 			_ = s.closeProxyGate(failure.Message)
 			return failure
 		}
+		reconnectContainer = !rebuild && environment.NeedsNetworkRecovery(s.operationContext(), state)
 	} else {
 		// A container's share is sshfs over a quoted path, a VM's is Lima's.
 		if err := mountableEnvironmentDir(s.environmentDir()); err != nil {
@@ -489,41 +531,9 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 			return err
 		}
 	}
-	cfg, err := loadConfig(s.configPath)
+	cfg, err := s.prepareEnvironmentProxy(reconnectContainer)
 	if err != nil {
 		return err
-	}
-	if err = cfg.RequireManagedProxy(s.profile); err != nil {
-		_ = s.closeProxyGate(err.Error())
-		return err
-	}
-	{
-		p, e := managedproxy.Load(s.profile)
-		if e != nil {
-			return e
-		}
-		if p.Selected == "" || p.Endpoint() != cfg.ProxyURL || p.Revision != cfg.ProxyRevision {
-			return errors.New("内置代理配置未应用，请重新选择节点")
-		}
-		name, e := s.proxyEgressInterface(s.operationContext())
-		if e != nil {
-			_ = s.closeProxyGate(e.Error())
-			return e
-		}
-		configPath := filepath.Join(managedproxy.Dir(s.profile), "config.yaml")
-		// DNS settings saved since the core started reach it here: the save
-		// already restarts the environment, so reloading the core now adds no
-		// further outage and its resolvers match guest DNS and the check.
-		if !managedproxy.BindingMatches(configPath, name) || proxyDNSOutdated(p, cfg) || !managedproxy.Running(s.operationContext(), s.profile, p) {
-			// Every core start changes the report generation, including recovery.
-			if e = s.activateProxy(p, cfg); e != nil {
-				return e
-			}
-			cfg, e = loadConfig(s.configPath)
-			if e != nil {
-				return e
-			}
-		}
 	}
 
 	if !rebuild {
@@ -685,6 +695,11 @@ func (s *Server) stopEnvironment() (returned error) {
 	// Internal restarts keep the already validated core alive. Explicit stop
 	// releases it above only after the environment has stopped successfully.
 	if err := s.runCage("stop", "--keep-proxy"); err != nil {
+		if cage.ContainerOnly {
+			if _, loadErr := containerenv.Load(s.profile); loadErr != nil {
+				return usererror.New("停止环境", "无法读取容器配置，尚未确认环境已停止", "请恢复原有容器配置后重试。", err)
+			}
+		}
 		return err
 	}
 	return nil
@@ -910,17 +925,6 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 			return err
 		}
 	}
-	loginPrefsCommitted := false
-	if !changed && oldPrefs.ReuseClaudeLogin != v.Preferences.ReuseClaudeLogin && s.vmRunning() {
-		if err := s.syncLoginPreferences(s.operationContext(), v.Preferences.ReuseClaudeLogin); err != nil {
-			return err
-		}
-		defer func() {
-			if !loginPrefsCommitted {
-				_ = s.syncLoginPreferences(s.operationContext(), oldPrefs.ReuseClaudeLogin)
-			}
-		}()
-	}
 	if egressChanged {
 		// Revoke before committing the preference, even if the new core
 		// subsequently fails validation or the saved draft stays offline.
@@ -954,7 +958,6 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 		_ = cage.SaveDNSOptions(s.configPath, old.DNS)
 		return err
 	}
-	loginPrefsCommitted = true
 	s.mu.Lock()
 	s.preferences = v.Preferences
 	token, ready := s.credentials.Token, s.ready
@@ -977,14 +980,14 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 			return err
 		}
 		if p.Selected != "" && p.Endpoint() == v.Config.ProxyURL && p.Revision == v.Config.ProxyRevision {
-			if err := s.activateProxy(p, v.Config); err != nil {
+			if err := s.applyProxy(p, v.Config, proxyApplyOptions{}); err != nil {
 				return fmt.Errorf("设置已保存，但代理核心未能按所选出口网卡重新绑定，外网保持关闭：%w", err)
 			}
 		}
 	} else if changed && pendingStaticDraftErr == nil && v.Config.RequireManagedProxy(s.profile) == nil {
 		if p, loadErr := managedproxy.Load(s.profile); loadErr == nil && p.Selected != "" && p.Endpoint() == v.Config.ProxyURL && p.Revision == v.Config.ProxyRevision && proxyDNSOutdated(p, v.Config) && proxyCoreRunning(s.operationContext(), s.profile, p) {
 			s.setMessage("正在应用内置代理节点…")
-			if err = s.activateProxy(p, v.Config); err != nil {
+			if err = s.applyProxy(p, v.Config, proxyApplyOptions{}); err != nil {
 				return fmt.Errorf("设置已保存，但重启内置代理核心失败：%w", err)
 			}
 		}
@@ -1130,7 +1133,7 @@ func vmAlive(profile, workspace string) bool {
 	if json.Unmarshal(b, &record) != nil || record.PID < 1 {
 		return false
 	}
-	return processExists(record.PID) && cage.ProcessStartMatches(record.PID, record.Started)
+	return host.ProcessExists(record.PID) && cage.ProcessStartMatches(record.PID, record.Started)
 }
 func (s *Server) vmRunning() bool {
 	return vmAlive(s.profile, s.environmentDir())

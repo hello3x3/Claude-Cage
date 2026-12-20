@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,9 @@ func TestAccountBrowserCanBeCreatedBeforeLogin(t *testing.T) {
 	const endpoint = "/api/claude-account-browsers"
 	if response := request(s, "POST", endpoint, "https://example.org", `{"label":"待核验"}`, true); response.Code != http.StatusForbidden {
 		t.Fatalf("cross-origin browser profile creation: %d", response.Code)
+	}
+	if response := request(s, "POST", endpoint, s.origin, `{"restore":true}`, true); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "restore") {
+		t.Fatalf("expected unsupported restore field, got %d: %s", response.Code, response.Body.String())
 	}
 	var profiles []desktopEntry
 	for _, label := range []string{"工作", "个人"} {
@@ -34,6 +39,12 @@ func TestAccountBrowserCanBeCreatedBeforeLogin(t *testing.T) {
 	list, err := s.loadClaudeAccounts()
 	if err != nil || len(list.Accounts) != 2 || list.PendingLogin != "" {
 		t.Fatal("persistent browser drafts must not rely on the active login slot")
+	}
+	for _, entry := range profiles {
+		a := list.find(entry.AccountID)
+		if a == nil || a.DesktopInstanceID != entry.ID || a.BrowserInstanceID != entry.ID || a.guestID() != entry.AccountID {
+			t.Fatal("account did not reserve its own Desktop, browser and Code home before login")
+		}
 	}
 	selection, err := s.selectClaudeAccount("auto", false, "")
 	if err != nil || selection.ID != "" {
@@ -92,5 +103,445 @@ func TestAccountBrowserBindingPreservesExitAndProfile(t *testing.T) {
 	if got == nil || got.Email != snapshot.Email || got.CodeUnlinked || !got.BrowserProfile ||
 		got.ProxyNodeID != node || got.DesktopInstanceID != id || got.Label != browser.Label {
 		t.Fatal("binding changed the saved Chromium directory, name or exit")
+	}
+}
+
+func TestBrowserSurvivesDesktopRemovalAndRecreation(t *testing.T) {
+	s := testServer(t)
+	id, instance := strings.Repeat("a", 24), strings.Repeat("b", 24)
+	list := claudeAccountList{Accounts: []claudeAccount{{ID: id, Source: "managed", BrowserProfile: true, DesktopInstanceID: instance}}}
+	if err := s.saveClaudeAccounts(list); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.loadClaudeAccounts()
+	if err != nil || !list.deleteDesktop(instance) {
+		t.Fatal(err)
+	}
+	if err = s.saveClaudeAccounts(list); err != nil {
+		t.Fatal(err)
+	}
+	list, err = s.loadClaudeAccounts()
+	if err != nil || list.hasDesktop(instance) || !list.find(id).BrowserProfile {
+		t.Fatal("deleting Desktop removed the account's browser", err)
+	}
+	command, err := s.routeAccountCommand(t.Context(), id, "true")
+	if err != nil || !strings.Contains(command, "LOGIN_OWNER="+instance) {
+		t.Fatal("Code lost its original browser after deleting Desktop", err)
+	}
+	entry, err := list.createDesktop(id)
+	if err != nil || entry.ID != instance || !entry.BrowserProfile {
+		t.Fatal("recreated Desktop lost the original browser", err)
+	}
+}
+
+func TestCodeLoginReservesIndependentBrowsersAndRecoversAfterRestart(t *testing.T) {
+	s := testServer(t)
+	var ids []string
+	for range 2 {
+		selection, err := s.selectClaudeAccount("", true, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := s.prepareAccountBrowser(selection.ID, selection.GuestID)
+		if err != nil || !a.browserDraft() || a.BrowserInstanceID != selection.ID || a.DesktopInstanceID != "" {
+			t.Fatal("new Code login did not reserve its own browser", err)
+		}
+		ids = append(ids, a.ID)
+	}
+	list, err := s.loadClaudeAccounts()
+	if err != nil || ids[0] == ids[1] || list.PendingLogin != "" || list.desktopCount() != 1 {
+		t.Fatal("independent logins shared a pending slot or created numbered Desktops", err)
+	}
+	s.ready = true
+	s.claudeAccounts.probe = func(_ context.Context, id string) (claudeGuestSnapshot, error) {
+		if id != ids[0] {
+			t.Error("probed another profile")
+		}
+		return claudeGuestSnapshot{LoggedIn: true, Email: "team@example.org", Organization: "team"}, nil
+	}
+	s.pollClaudeAccounts(list)
+	s.activities.Wait()
+	list, err = s.loadClaudeAccounts()
+	if err != nil || list.find(ids[0]).Status != "ready" || list.find(ids[0]).DesktopInstanceID != ids[0] || !list.find(ids[1]).browserDraft() {
+		t.Fatal("restart failed to recover the verified identity in its own browser", err)
+	}
+	if name := list.find(ids[0]).Name; name == "" || name == "待登录账号" {
+		t.Fatalf("verified account still presented as awaiting login in its CLI command: %q", name)
+	}
+	list.find(ids[1]).BrowserInstanceID = ids[0]
+	if list.validateDesktopBindings() == nil {
+		t.Fatal("two accounts could claim the same browser")
+	}
+}
+
+func TestAccountBrowserLifecycleDoesNotRemoveDesktopOrReassignCode(t *testing.T) {
+	s := testServer(t)
+	const endpoint = "/api/claude-account-browsers"
+	var first, other desktopEntry
+	for _, dest := range []*desktopEntry{&first, &other} {
+		r := request(s, "POST", endpoint, s.origin, `{"label":"工作"}`, true)
+		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), dest) != nil {
+			t.Fatal(r.Code)
+		}
+	}
+	rename := request(s, "POST", "/api/desktop-instances/"+first.ID+"/metadata", s.origin, `{"browser":true,"label":"研究"}`, true)
+	if rename.Code != 200 || !strings.Contains(rename.Body.String(), `"browser_label":"研究"`) {
+		t.Fatal("browser rename failed", rename.Code)
+	}
+	if r := request(s, "DELETE", endpoint+"/"+first.ID, s.origin, "", true); r.Code != 200 {
+		t.Fatal("browser removal failed", r.Code)
+	}
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := list.find(first.AccountID); a == nil || a.guestID() != first.AccountID || list.desktopOwner(first.ID) != a || list.desktopEntry(first.ID).Label != "工作" || list.desktopEntry(first.ID).BrowserProfile || !list.desktopEntry(other.ID).BrowserProfile {
+		t.Fatal("removing the browser changed the Desktop, Code home or another browser")
+	}
+	if next, err := s.browserForLink(""); err != nil || next.BrowserInstanceID != other.ID {
+		t.Fatal("a public link resurrected a removed browser", err)
+	}
+	r := request(s, "POST", endpoint, s.origin, `{"account_id":"`+first.AccountID+`"}`, true)
+	var got desktopEntry
+	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &got) != nil || got.ID != first.ID || !got.BrowserProfile || got.AccountID != first.AccountID {
+		t.Fatal("restored a different account browser")
+	}
+}
+
+func TestExistingAccountBrowsersGainDesktopsWithoutRecreatingRemovedOnes(t *testing.T) {
+	a, b, profile := strings.Repeat("a", 24), strings.Repeat("b", 24), strings.Repeat("c", 24)
+	list := claudeAccountList{Accounts: []claudeAccount{
+		{ID: a, Source: "managed", Label: "研究", BrowserProfile: true, BrowserInstanceID: profile, ProfileID: strings.Repeat("d", 24)},
+		{ID: b, Source: "managed", Label: "个人", Email: "personal@example.org", BrowserProfile: true, BrowserInstanceID: b},
+	}}
+	before := list.Accounts[0].guestID()
+	if !list.migrateDesktopInstances(nil) || list.desktopOwner(profile) != list.find(a) || list.desktopOwner(b) != list.find(b) || list.find(a).guestID() != before {
+		t.Fatal("older account browsers did not retain their original display and Code directory")
+	}
+	if !list.deleteDesktop(profile) || list.migrateDesktopInstances(map[string]desktopObservation{profile: {}}) || list.hasDesktop(profile) || !list.desktopEntry(profile).BrowserProfile {
+		t.Fatal("refresh recreated a removed Desktop or lost its browser")
+	}
+}
+
+func TestLegacyNodeDoesNotRouteAccountApps(t *testing.T) {
+	s := testServer(t)
+	id, node := strings.Repeat("a", 24), strings.Repeat("b", 24)
+	a := claudeAccount{ID: id, Label: "工作", Source: "managed", BrowserProfile: true, BrowserInstanceID: id, DesktopInstanceID: "default", ProxyNodeID: node}
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{a}}); err != nil {
+		t.Fatal(err)
+	}
+	if s.accountNetworksSupported() {
+		t.Error("workbench still advertises account-specific routes")
+	}
+	cmd, err := s.routeAccountCommand(t.Context(), id, "true")
+	if err != nil || !strings.Contains(cmd, "LOGIN_OWNER="+id) || strings.Contains(cmd, "netns") || strings.Contains(cmd, "account-routes") {
+		t.Error("Code did not use shared egress and its own browser", err)
+	}
+	scope, err := s.defaultDesktopScope(t.Context())
+	if err != nil || !strings.Contains(scope, id+" shared "+id) || strings.Contains(scope, "NetworkNamespacePath") {
+		t.Error("default Desktop did not inherit the environment network", err)
+	}
+	r := request(s, "POST", "/api/desktop-instances/"+id+"/browser-ip", s.origin, "{}", true)
+	if r.Code != 404 {
+		t.Errorf("obsolete browser IP action still reachable: %d", r.Code)
+	}
+	r = request(s, "POST", "/api/desktop-instances/"+id+"/metadata", s.origin, `{"browser":true,"label":"研究"}`, true)
+	list, err := s.loadClaudeAccounts()
+	if err != nil || r.Code != 200 || list.find(id).ProxyNodeID != node || list.find(id).BrowserLabel != "研究" {
+		t.Fatal("saving browser metadata discarded old node or account binding", err)
+	}
+}
+
+func TestLegacyManualNetworkDoesNotBlockBrowser(t *testing.T) {
+	s := testServer(t)
+	id := strings.Repeat("d", 24)
+	a := claudeAccount{ID: id, Source: "managed", Label: "研发", DesktopDedicatedNetwork: true}
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{a}}); err != nil {
+		t.Fatal(err)
+	}
+	r := request(s, "POST", "/api/claude-account-browsers", s.origin, `{"account_id":"`+id+`"}`, true)
+	if r.Code != 200 || strings.Contains(r.Body.String(), "dedicated_network") {
+		t.Fatalf("attach browser: %d %s", r.Code, r.Body.String())
+	}
+	view, list, err := s.claudePanelView(t.Context())
+	if err != nil || len(view.Accounts) != 1 || !view.Accounts[0].BrowserProfile || view.Accounts[0].DesktopDedicatedNetwork || !list.find(id).DesktopDedicatedNetwork {
+		t.Fatal("manual network should be archived only, without blocking browser attachment", err)
+	}
+}
+
+func TestPassiveLoginKeepsSingleBrowser(t *testing.T) {
+	s := testServer(t)
+	login := claudeGuestSnapshot{LoggedIn: true, Email: "one@example.org", Organization: "personal"}
+	observed := map[string]desktopObservation{"default": {Running: true, Identity: &login}}
+	for range 2 {
+		if err := s.reconcileDesktops(t.Context(), observed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	browserRows := func() []desktopEntry {
+		t.Helper()
+		r := request(s, "GET", "/api/desktop-instances", "", "", true)
+		if r.Code != http.StatusOK {
+			t.Fatal(r.Code, r.Body)
+		}
+		node, err := exec.LookPath("node")
+		if err != nil {
+			t.Skip("checking the sidebar against the desktop catalog requires Node.js")
+		}
+		cmd := exec.CommandContext(t.Context(), node, "--input-type=module", "-e", `
+import { readFileSync } from "node:fs";
+import { accountBrowsers } from "../../ui/src/account-desktop-state.mjs";
+console.log(JSON.stringify(accountBrowsers(JSON.parse(readFileSync(0, "utf8")))));
+`)
+		cmd.Stdin = r.Body
+		data, err := cmd.CombinedOutput()
+		var rows []desktopEntry
+		if err != nil || json.Unmarshal(data, &rows) != nil {
+			t.Fatalf("read browser choices: %v %s", err, data)
+		}
+		return rows
+	}
+	list, err := s.loadClaudeAccounts()
+	if err != nil || len(list.Accounts) != 1 || !list.Accounts[0].CodeUnlinked || list.Accounts[0].Enabled {
+		t.Fatal("Desktop login should register once without authorizing Code", err)
+	}
+	id := list.Accounts[0].ID
+	if rows := browserRows(); len(rows) != 1 || rows[0].AccountID != id {
+		t.Error("discovered account missing from browser list", rows)
+	}
+	if err := list.observeDefault(login, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// File-backed Code logins can be archived under a different directory ID.
+	list.Accounts[0].Source, list.Accounts[0].ProfileID = "managed", strings.Repeat("c", 24)
+	if err := s.saveClaudeAccounts(list); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.routeAccountCommand(t.Context(), id, "true"); err != nil {
+		t.Fatal(err)
+	}
+	list, err = s.loadClaudeAccounts()
+	if err != nil || len(list.Accounts) != 1 || !list.Accounts[0].BrowserProfile || list.Accounts[0].DesktopInstanceID != "default" || list.Accounts[0].CodeUnlinked {
+		t.Fatal("Code must reserve a browser without replacing the original Desktop", err)
+	}
+	r := request(s, "POST", "/api/claude-account-browsers", s.origin, `{"label":"Work"}`, true)
+	if rows := browserRows(); r.Code != 200 || len(rows) != 2 || rows[0].AccountID != id || !rows[1].BrowserProfile || rows[1].AccountID == id {
+		t.Fatal("multiple accounts must keep independent browser routing", rows)
+	}
+}
+
+func TestFirstBrowserPersistsThroughBinding(t *testing.T) {
+	for _, named := range []bool{false, true} {
+		s := testServer(t)
+		register := func(body string) desktopEntry {
+			t.Helper()
+			w := request(s, "POST", "/api/claude-account-browsers", s.origin, body, true)
+			var entry desktopEntry
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &entry) != nil || !entry.BrowserProfile {
+				t.Fatalf("browser registration: %d %s", w.Code, w.Body.String())
+			}
+			return entry
+		}
+		first := register("{}")
+		if !validClaudeID(first.ID) || first.AccountID != "" || !first.BrowserStandalone || register("{}").ID != first.ID {
+			t.Fatal("opening a browser created a Claude account or changed its profile")
+		}
+		if named {
+			if bound := register(`{"label":"工作"}`); bound.ID != first.ID || bound.AccountID == "" {
+				t.Fatal("first named login lost its open tabs")
+			}
+		} else {
+			sel, err := s.selectClaudeAccount("", true, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bound, err := s.prepareAccountBrowser(sel.ID, sel.GuestID)
+			if err != nil || bound.BrowserInstanceID != first.ID {
+				t.Fatal("first Code login lost its browser", err)
+			}
+		}
+		second := register(`{"label":"个人"}`)
+		if second.ID == first.ID || register("{}").ID != first.ID {
+			t.Fatal("adding another account changed the destination of public links")
+		}
+		list, err := s.loadClaudeAccounts()
+		if err != nil || len(list.Accounts) != 2 {
+			t.Fatal("unexpected accounts after restart", err)
+		}
+	}
+}
+
+type browserDelivery struct{ account, display, url string }
+
+func captureBrowserLinks(t *testing.T, s *Server) <-chan browserDelivery {
+	t.Helper()
+	links := make(chan browserDelivery, 4)
+	s.desktopAction = func(_ context.Context, id string, a claudeAccount, action string) error {
+		if action != "browser" || id != a.BrowserInstanceID || !a.hasBrowser() {
+			return errors.New("incorrect display")
+		}
+		return nil
+	}
+	s.browserDelivery = func(_ context.Context, a claudeAccount, link browserLink) error {
+		links <- browserDelivery{a.ID, a.BrowserInstanceID, link.URL}
+		return nil
+	}
+	return links
+}
+
+func TestDesktopLoginLinkKeepsSourceAndUsesBoundBrowser(t *testing.T) {
+	s := testServer(t)
+	s.ready, s.credentials.Token = true, "fixture"
+	a := claudeAccount{ID: strings.Repeat("a", 24), Email: "one@example.com", BrowserProfile: true, BrowserInstanceID: strings.Repeat("b", 24), DesktopInstanceID: "default"}
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{a}}); err != nil {
+		t.Fatal(err)
+	}
+	captureBrowserLinks(t, s)
+	const address = "https://claude.ai/login/popup-google-auth?state=private-test-value"
+	s.browserControl = browserClientForTest(t, s, browserTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/take-link" {
+			t.Fatalf("unexpected request %s", r.URL.Path)
+		}
+		body := `{"url":"` + address + `","account":"` + a.ID + `","desktopPID":1234}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}))
+	var delivered browserLink
+	s.browserDelivery = func(_ context.Context, owner claudeAccount, link browserLink) error {
+		if owner.BrowserInstanceID != a.BrowserInstanceID {
+			t.Fatal("wrong login browser")
+		}
+		delivered = link
+		return nil
+	}
+	w := request(s, "POST", "/api/browser/open-link", s.origin, `{"id":"test-link"}`, true)
+	if w.Code != 200 || delivered != (browserLink{URL: address, Account: a.ID, DesktopPID: 1234}) {
+		t.Fatalf("login origin lost: %d", w.Code)
+	}
+	if strings.Contains(w.Body.String(), "private-test-value") || strings.Contains(w.Body.String(), "1234") {
+		t.Fatal("workbench received private login data")
+	}
+}
+
+func TestPublicLinksUseFirstDisplayAndDoNotClaimOldLogins(t *testing.T) {
+	s := testServer(t)
+	s.ready = true
+	links := captureBrowserLinks(t, s)
+	first := claudeAccount{ID: strings.Repeat("a", 24), BrowserProfile: true, BrowserInstanceID: strings.Repeat("d", 24), Email: "first@example.org"}
+	second := claudeAccount{ID: strings.Repeat("b", 24), BrowserProfile: true, BrowserInstanceID: strings.Repeat("c", 24), Email: "second@example.org"}
+	for _, accounts := range [][]claudeAccount{{first, second}, {second}} {
+		if err := s.saveClaudeAccounts(claudeAccountList{Accounts: accounts}); err != nil {
+			t.Fatal(err)
+		}
+		const address = "https://ip.net.coffee/claude/"
+		w := request(s, "POST", "/api/browser/new", s.origin, `{"url":"`+address+`"}`, true)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), accounts[0].BrowserInstanceID) || len(links) != 1 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		if got := <-links; got != (browserDelivery{accounts[0].ID, accounts[0].BrowserInstanceID, address}) {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestDiscoveredAccountReusesFirstBrowser(t *testing.T) {
+	for _, source := range []string{"Code", "Desktop", "DesktopThenCode", "DesktopThenCLI", "managedCode"} {
+		t.Run(source, func(t *testing.T) {
+			s := testServer(t)
+			s.ready = true
+			links := captureBrowserLinks(t, s)
+			open := func() browserDelivery {
+				t.Helper()
+				r := request(s, "POST", "/api/browser/new", s.origin, `{"url":"https://example.org/"}`, true)
+				if r.Code != http.StatusOK || len(links) != 1 {
+					t.Fatal(r.Code, r.Body)
+				}
+				return <-links
+			}
+			first := open()
+			login := claudeGuestSnapshot{LoggedIn: true, Email: "owner@example.org", Organization: "personal"}
+			s.claudeAccounts.probe = func(context.Context, string) (claudeGuestSnapshot, error) { return login, nil }
+			if strings.HasPrefix(source, "Desktop") {
+				observed := map[string]desktopObservation{"default": {Running: true, Identity: &login}}
+				if err := s.reconcileDesktops(t.Context(), observed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch source {
+			case "Code", "DesktopThenCode":
+				if _, _, err := s.inspectClaudeDefault(t.Context(), true); err != nil {
+					t.Fatal(err)
+				}
+			case "DesktopThenCLI", "managedCode":
+				guest := "default"
+				if source == "managedCode" {
+					guest = strings.Repeat("f", 24)
+				}
+				if _, err := s.verifiedCodeAccount(t.Context(), guest, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			list, err := s.loadClaudeAccounts()
+			if err != nil || len(list.Accounts) != 1 {
+				t.Fatal("discovery did not register one account", err)
+			}
+			a := list.Accounts[0]
+			if list.UnboundBrowser != "" || !a.hasBrowser() || a.BrowserInstanceID != first.display {
+				t.Fatal("discovery left the original browser separate from the first account")
+			}
+			if (strings.HasPrefix(source, "Desktop") && a.DesktopInstanceID != "default") || a.CodeUnlinked != (source == "Desktop") {
+				t.Fatal("browser assignment changed Desktop or Code ownership")
+			}
+			if got := open(); got.display != first.display || got.account != a.ID {
+				t.Fatal("public links changed browser after discovery")
+			}
+			if cmd, err := s.routeAccountCommand(t.Context(), a.ID, "true"); err != nil || !strings.Contains(cmd, "LOGIN_OWNER="+first.display+" ") {
+				t.Fatal("authorization does not use the original browser", err)
+			}
+			r := request(s, "POST", "/api/claude-account-browsers", s.origin, `{"label":"Work"}`, true)
+			var second desktopEntry
+			if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &second) != nil || second.ID == first.display || !second.BrowserProfile || open().display != first.display {
+				t.Fatal("adding the second account must leave the first browser intact")
+			}
+		})
+	}
+}
+
+func TestUnboundBrowserAfterUpgrade(t *testing.T) {
+	s := testServer(t)
+	first := strings.Repeat("a", 24)
+	a := claudeAccount{ID: strings.Repeat("b", 24), Source: "managed", ProfileID: strings.Repeat("c", 24),
+		DesktopInstanceID: "default", Email: "owner@example.org", Organization: "personal", Status: "ready"}
+	// v0.2.7 could save the discovered account before its first link was opened.
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{a}, UnboundBrowser: first}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.browserForLink(a.ID)
+	if err != nil || got.BrowserInstanceID != first || got.guestID() != a.ProfileID || !got.ArchivedCode || got.DesktopInstanceID != "default" {
+		t.Fatal("upgraded browser lost its display or changed the existing Code configuration", err)
+	}
+
+	// A previously bound profile may have its own cookies. Never replace it,
+	// including when the owner has deliberately removed it from the sidebar.
+	a.BrowserProfile, a.BrowserInstanceID = true, strings.Repeat("d", 24)
+	for _, removed := range []bool{false, true} {
+		a.BrowserRemoved = removed
+		if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{a}, UnboundBrowser: first}); err != nil {
+			t.Fatal(err)
+		}
+		list, err := s.loadClaudeAccounts()
+		if err != nil || list.UnboundBrowser != first || list.Accounts[0].BrowserInstanceID != a.BrowserInstanceID || list.Accounts[0].BrowserRemoved != removed {
+			t.Fatal("upgrade reassigned or re-enabled a reserved browser", err)
+		}
+	}
+}
+
+func TestUnboundBrowserDoesNotTransferCodeBetweenDesktops(t *testing.T) {
+	s := testServer(t)
+	login := claudeGuestSnapshot{LoggedIn: true, Email: "one@example.org", Organization: "personal"}
+	a := claudeAccount{ID: strings.Repeat("b", 24), Source: "managed", Email: login.Email, Organization: login.Organization, CodeUnlinked: true, DesktopInstanceID: strings.Repeat("c", 24)}
+	a.bindBrowser(a.DesktopInstanceID)
+	list := claudeAccountList{Accounts: []claudeAccount{a}, UnboundBrowser: strings.Repeat("d", 24)}
+	if _, err := s.archiveCodeReading(t.Context(), &list, "default", login); err == nil || !list.Accounts[0].CodeUnlinked {
+		t.Fatal("default Code login silently took over a numbered Desktop")
 	}
 }

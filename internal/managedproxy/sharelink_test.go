@@ -22,6 +22,8 @@ func TestShareLinkProtocols(t *testing.T) {
 		name, link string
 		want       map[string]any
 	}{
+		{"socks-shadowrocket", "socks://" + base64.RawURLEncoding.EncodeToString([]byte("demo:p@ss:w/rd@proxy.example:1080")) + "?remarks=Test&udp=1", map[string]any{
+			"name": "Test", "type": "socks5", "server": "proxy.example", "port": 1080, "username": "demo", "password": "p@ss:w/rd", "udp": true}},
 		{"trojan", "trojan://pass%40word@trojan.example.com:443?sni=cdn.example.com&allowInsecure=1&type=ws&path=%2Fws&host=cdn.example.com#%F0%9F%87%AD%F0%9F%87%B0%20HK", map[string]any{
 			"name": "🇭🇰 HK", "type": "trojan", "server": "trojan.example.com", "port": 443, "password": "pass@word", "sni": "cdn.example.com", "skip-cert-verify": true,
 			"network": "ws", "ws-opts": map[string]any{"path": "/ws", "headers": map[string]any{"Host": "cdn.example.com"}}}},
@@ -91,6 +93,8 @@ func TestShareLinkRejectsAmbiguousEntries(t *testing.T) {
 		{"vless-kcp", "vless://u@h.example.com:443?type=kcp#K", "传输方式暂不支持"},
 		{"vless-encryption", "vless://u@h.example.com:443?encryption=mlkem768x25519plus#E", "encryption"},
 		{"vless-reality-no-key", "vless://u@h.example.com:443?security=reality#R", "公钥"},
+		{"vless-reality-invalid-exchange", "vless://u@h.example.com:443?security=reality&pbk=key&support-x25519mlkem768=maybe#R", "support-x25519mlkem768"},
+		{"vless-reality-duplicate-exchange", "vless://u@h.example.com:443?security=reality&pbk=key&support-x25519mlkem768=0&support-x25519mlkem768=1#R", "support-x25519mlkem768"},
 		{"trojan-http-header", "trojan://p@h.example.com:443?type=tcp&headerType=http#H", "伪装头"},
 		{"vmess-not-json", "vmess://not-base64!!", "v2rayN"},
 		{"vmess-quic", vmessLink(t, map[string]any{"add": "h.example.com", "port": 443, "id": "u", "net": "quic"}), "传输方式暂不支持"},
@@ -361,5 +365,27 @@ func TestShadowrocketFingerprintAlias(t *testing.T) {
 		if nodes, err := Parse([]byte(link+"&fp=chrome"), "snapshot"); err == nil || len(nodes) > 0 || !strings.Contains(err.Error(), "fp/fingerprint") {
 			t.Errorf("%s: expected rejection with conflicting parameter names, got %v", scheme, err)
 		}
+	}
+}
+
+func TestShadowrocketSOCKSImport(t *testing.T) {
+	const link = "socks://ZGVtbzpleGFtcGxlQHByb3h5LmV4YW1wbGU6MTA4MA?remarks=Test&udp=1"
+	nodes, err := Parse([]byte(link), "fixture")
+	if err != nil || len(nodes) != 1 {
+		t.Fatalf("import: %v, %d nodes", err, len(nodes))
+	}
+	n := nodes[0]
+	if n.Type != "socks5" || n.Name != "Test" || n.Config["server"] != "proxy.example" || n.Config["port"] != 1080 ||
+		n.Config["username"] != "demo" || n.Config["password"] != "example" || n.Config["udp"] != false {
+		t.Fatal("SOCKS endpoint, authentication or TCP-only policy lost")
+	}
+	for _, suffix := range []string{"&tls=1", "&udp=0", "&other=1", "invalid"} {
+		if _, err := Parse([]byte(link+suffix), "fixture"); err == nil || strings.Contains(err.Error(), "demo") {
+			t.Fatalf("unexpected response to %q: %v", suffix, err)
+		}
+	}
+	local := "socks://" + base64.RawURLEncoding.EncodeToString([]byte("demo:example@127.0.0.1:1080"))
+	if _, err := Parse([]byte(local), "fixture"); err == nil {
+		t.Fatal("accepted a local endpoint")
 	}
 }
