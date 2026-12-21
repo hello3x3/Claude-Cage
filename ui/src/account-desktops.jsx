@@ -758,6 +758,7 @@ export function DesktopPane({
         });
         client.addEventListener("disconnect", () => {
           if (!live) return;
+          rfb.current = null;
           // Older displays may lack shared memory or damage notifications.
           // Reuse the normal reconnect path with Xvnc's own encoder.
           if (reuse) frameFallback.current = { path, generation: account.generation };
@@ -785,9 +786,9 @@ export function DesktopPane({
       input.current = null;
       channel?.dispose();
       keys?.stop();
-      rfb.current = null;
       clearHandshake?.();
-      client?.disconnect();
+      rfb.current?.disconnect();
+      rfb.current = null;
     };
   }, [account.id, account.generation, account.browser_profile, account.browser_only, streamWanted, attempt, instancePath, claudeDesktop]);
   return (

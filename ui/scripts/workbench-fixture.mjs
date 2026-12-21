@@ -114,7 +114,7 @@ export async function createWorkbench({
     const path = new URL(request.url()).pathname.replace("/api", "");
     const body = request.headers()["content-type"]?.includes("application/json") ? request.postDataJSON() : undefined;
     state.requests.push({ path, method: request.method(), body: path.startsWith("/account") ? undefined : body });
-    if (clientRequest && path.startsWith("/client/")) return clientRequest(route, path, body);
+    if (clientRequest && path.startsWith("/client/") && path !== "/client/approvals/events") return clientRequest(route, path, body);
     if (path === "/client/context") return route.fulfill({ json: clientContext });
     if (path === "/environment/initialization") {
       if (body?.action === "install") state.initialization.started = true;

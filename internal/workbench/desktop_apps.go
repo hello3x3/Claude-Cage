@@ -46,10 +46,11 @@ func desktopAppInstance(plugin, app string) string {
 }
 
 type desktopAppTarget struct {
-	plugin string
-	dir    string
-	app    hostbridge.DesktopApp
-	id     string
+	plugin          string
+	dir             string
+	app             hostbridge.DesktopApp
+	id              string
+	archiveLauncher string // only from the reviewed snapshot
 }
 
 // desktopAppTarget finds an application of an enabled plugin that this
@@ -102,6 +103,7 @@ func desktopAppVariables(t desktopAppTarget) (string, error) {
 		{"app_id", t.id},
 		{"app_source", source.Type},
 		{"app_command", string(command)},
+		{"app_archive_launcher", t.archiveLauncher},
 		{"app_schemes", strings.Join(t.app.Schemes, " ")},
 		{"app_packages", strings.Join(t.app.Packages, " ")},
 		{"app_dependencies", cage.DesktopAppDependencies},

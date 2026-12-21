@@ -383,6 +383,7 @@ export function SettingsPanel({
                           <>
                             <code>{currentLoc.ip}</code>
                             {currentLoc.timezone && <span>{currentLoc.timezone}</span>}
+                            {currentLoc.source && <span>{currentLoc.source}</span>}
                             {currentLoc.checked_at && (
                               <span>
                                 {new Date(currentLoc.checked_at).toLocaleTimeString(document.documentElement.lang, {

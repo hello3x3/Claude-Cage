@@ -20,11 +20,12 @@ try {
   );
   await page.goto(origin + "/remote-input-smoke");
   await page.evaluate(async () => {
-    const [{ default: RFB }, { default: Keyboard }, { installRemoteInput }] =
+    const [{ default: RFB }, { default: Keyboard }, { installRemoteInput }, { guestKeys }] =
       await Promise.all([
         import("/.generated/novnc/core/rfb.js"),
         import("/.generated/novnc/core/input/keyboard.js"),
         import("/src/remote-input.js"),
+        import("/src/guest-keys.mjs"),
       ]);
     const container = document.querySelector("#remote");
     const rfb = new EventTarget();
@@ -103,6 +104,7 @@ try {
       install,
       installWindowsDesktop() {
         Object.defineProperty(navigator, "platform", { configurable: true, value: "Win32" });
+        rfb.sendKey = guestKeys(rfb.sendKey.bind(rfb)).sendKey;
         window.cageNativeIMEAvailable = false;
         this.syncs = 0;
         Object.assign(options, {
@@ -502,7 +504,7 @@ try {
   assert.deepEqual(await keys(), []);
   await page.evaluate(() => probe.installWindowsDesktop());
   // Desktop receives Cyrillic key values with Latin physical codes (#1829).
-  for (const [key, code, sym] of [["с", "KeyC", 0x63], ["м", "KeyV", 0x76]]) {
+  for (const [key, code, sym] of [["с", "KeyC", 0x63], ["м", "KeyV", 0x76], ["ф", "KeyA", 0x61], ["я", "KeyZ", 0x7a]]) {
     await page.keyboard.down("Control");
     await target.evaluate((node, { key, code }) => {
       for (const type of ["keydown", "keyup"])
@@ -549,7 +551,7 @@ try {
       "real noVNC keyboard and RFB encoding",
       "left and right Option word editing, selection, held chords and interrupted paste",
           "modifier release on blur, native deactivation, hide and queued transfer failure",
-          "Desktop Cyrillic clipboard shortcuts and a lost Windows key release",
+          "Desktop Cyrillic copy, paste, select all, undo and a lost Windows key release",
           "Shift+Enter and native modifier recovery",
           "English input",
           "fullwidth question mark and punctuation",

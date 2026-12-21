@@ -10,11 +10,13 @@ const REPEAT_DELAY = 660;
 const REPEAT_INTERVAL = 40;
 
 const SHIFT = new Set([0xffe1, 0xffe2]);
-// Control, Meta, Alt, Super and Hyper: a key held with one of them is a shortcut.
-const CHORD = new Set([0xffe3, 0xffe4, 0xffe7, 0xffe8, 0xffe9, 0xffea, 0xffeb, 0xffec, 0xffed, 0xffee]);
+const CONTROL = new Set([0xffe3, 0xffe4]);
+// Meta, Alt, Super and Hyper can combine with Control, including Windows AltGr.
+const OTHER_MODIFIERS = new Set([0xffe7, 0xffe8, 0xffe9, 0xffea, 0xffeb, 0xffec, 0xffed, 0xffee]);
+const LEVEL_SWITCH = new Set([0xff7e, 0xfe03, 0xfe11]);
 // Keys that never repeat: every modifier and lock.
 const quiet = keysym => (keysym >= 0xffe1 && keysym <= 0xffee) ||
-  [0xff7f, 0xff14, 0xff7e, 0xfe03, 0xfe08, 0xfe11].includes(keysym);
+  LEVEL_SWITCH.has(keysym) || [0xff7f, 0xff14, 0xfe08].includes(keysym);
 
 // The two symbols of each key that carries no letter, on the guest's US layout.
 const LEVELS = {
@@ -39,7 +41,10 @@ export function guestKeys(send, timers = globalThis) {
   const down = new Map();
   let repeating = null, timer = null;
   const identity = (keysym, code) => code || `keysym:${keysym}`;
-  const held = set => [...down.values()].some(keysym => set.has(keysym));
+  const held = set => {
+    for (const sym of down.values()) if (set.has(sym)) return true;
+    return false;
+  };
   const quietNow = () => {
     if (timer !== null) timers.clearTimeout(timer);
     timer = repeating = null;
@@ -69,7 +74,14 @@ export function guestKeys(send, timers = globalThis) {
     }
     // The host repeats a held key at its own pace, or not at all.
     if (down.has(id)) return;
-    const sent = keysym && held(CHORD) ? shortcutKeysym(keysym, code, held(SHIFT)) : keysym;
+    const control = held(CONTROL), other = held(OTHER_MODIFIERS);
+    // On a non-Latin layout Ctrl+A can arrive as Ctrl+ф. Preserve literal
+    // ASCII (including QWERTZ) and X11 function, dead and composition keys.
+    if (control && !other && !held(LEVEL_SWITCH) && /^Key[A-Z]$/.test(code) &&
+        ((keysym >= 0xa0 && keysym < 0xfe00) || (keysym >= 0x01000100 && keysym <= 0x0110ffff))) {
+      keysym = code.charCodeAt(3);
+    }
+    const sent = keysym && (control || other) ? shortcutKeysym(keysym, code, held(SHIFT)) : keysym;
     down.set(id, sent);
     send(sent, code, true);
     if (!keysym || quiet(keysym)) return;

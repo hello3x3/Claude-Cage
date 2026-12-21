@@ -7,7 +7,7 @@ import { DesktopList, InstanceGroupHeader } from "./account-desktops";
 import { rememberDragRelease, reorderedTap } from "./reordered-tap.mjs";
 import { HostPluginsNav, HostPluginsSidebar, PluginPagesNav } from "./host-plugins";
 import { shortcut } from "./platform.mjs";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   CircleAlert,
@@ -38,7 +38,7 @@ import claudeLogo from "./claude-logo.svg";
 import { dropAfter, isClientProjectPath, moveItem, orderedProjects as sortProjects, projectAppearance, projectName } from "./workspace-state.mjs";
 import { ProjectAppearanceDialog, ProjectIcon } from "./project-appearance";
 import { WorkspaceTabs } from "./workspace-tabs";
-import { SESSION_PREVIEW_LIMIT, endedTerminalTargets, previewSessionRows, projectSessionRows, runningTerminalTargets, sessionKey, unassignedTerminalTabs } from "./session-order.mjs";
+import { SESSION_PREVIEW_LIMIT, endedTerminalTargets, previewSessionRows, projectSessionRows, runningTerminalTargets, sessionKey, groupProjectSessions } from "./session-order.mjs";
 import { AccountMenu } from "./account";
 import { useSSHNavigation } from "./remote-hosts";
 import { useTranslation } from "./interface-language.mjs";
@@ -299,6 +299,8 @@ export function WorkspaceSidebar({
   const [projectDrag, setProjectDrag] = useState(null);
   const pinnedSet = new Set(pinnedProjects);
   const orderedProjects = sortProjects(projects, projectOrder, pinnedProjects);
+  const catalog = useMemo(() => groupProjectSessions(projects, projectGroups, tabs, sessions),
+    [projects, projectGroups, tabs, sessions]);
   const moveProject = (from, to, after) => {
     if (pinnedSet.has(from) !== pinnedSet.has(to)) return;
     const order = moveItem(orderedProjects, from, to, after);
@@ -354,7 +356,7 @@ export function WorkspaceSidebar({
   if (ssh?.expanded) return null;
   const healthy = ready && network.healthy;
   // Terminals whose project was removed still count toward the host limit and must stay closable.
-  const otherTerminals = projectSessionRows(unassignedTerminalTabs(tabs, projects, projectGroups), [], saved, undefined, sessionBaseline.current);
+  const otherTerminals = projectSessionRows(catalog.otherTerminals, [], saved, undefined, sessionBaseline.current);
   const clearEnded = endedTerminalTargets(tabs).length > 0 && onDismissEndedTerminals;
   const stopAll = runningTerminalTargets(tabs).length > 1 && onStopRunningTerminals;
   const mainSidebar = (
@@ -498,13 +500,11 @@ export function WorkspaceSidebar({
           </div>
         )}
         {orderedProjects.map((path, index) => {
-          const group = projectGroups.find(group => group.workspace === path);
-          const folders = group?.folders || [path];
+          const { folders, tabs: projectTabs, sessions: history } = catalog.byProject.get(path);
           const project = projectName(path, projectGroups);
           const pinned = pinnedSet.has(path);
           const appearance = projectAppearance(projectAppearances, path);
-          const rows = projectSessionRows(tabs.filter(tab => tab.kind === "terminal" && folders.includes(tab.workspace)),
-            sessions.filter(session => folders.includes(session.workspace)), saved, saved.sessionOrder?.[path], sessionBaseline.current);
+          const rows = projectSessionRows(projectTabs, history, saved, saved.sessionOrder?.[path], sessionBaseline.current);
           const rowMetadata = { ...saved };
           for (const row of rows) rowMetadata[row.id] = { ...saved[row.id], pinned: row.sessionPinned };
           const expanded = !collapsed[path];

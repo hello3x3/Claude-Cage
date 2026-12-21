@@ -94,6 +94,36 @@ test("a shortcut takes its symbol from the held Shift, not from the host's spell
   assert.deepEqual(sent.slice(1), [[0x7b, "BracketLeft", true], [0x7b, "BracketLeft", false], [0x2f, "Digit7", true], [0x2f, "Digit7", false]]);
 });
 
+test("Control uses the physical letter on a Cyrillic layout until key release", () => {
+  const { keys, sent } = setup();
+  const ef = 0x06c6; // X11 Cyrillic_ef, the Russian letter ф on KeyA.
+  keys.sendKey(ef, "KeyA");
+  keys.sendKey(...CONTROL, true);
+  keys.sendKey(ef, "KeyA", true);
+  keys.sendKey(...CONTROL, false);
+  keys.sendKey(ef, "KeyA", false);
+  keys.sendKey(0xffe4, "ControlRight", true);
+  keys.sendKey(...SHIFT, true);
+  keys.sendKey(ef, "KeyA");
+  keys.sendKey(...SHIFT, false);
+  assert.deepEqual(sent.filter(([, code]) => code.startsWith("Key")).map(([sym]) => sym),
+    [ef, ef, 0x61, 0x61, 0x41, 0x41]);
+});
+
+test("Control keeps literal Latin shortcuts, dead keys and both AltGr representations", () => {
+  const { keys, sent } = setup();
+  keys.sendKey(...CONTROL, true);
+  keys.sendKey(0x79, "KeyZ"); // German QWERTZ
+  keys.sendKey(0xfe51, "KeyE"); // dead acute
+  for (const alt of [0xffea, 0xfe03]) {
+    keys.sendKey(alt, "AltRight", true);
+    keys.sendKey(0x20ac, "KeyE");
+    keys.sendKey(alt, "AltRight", false);
+  }
+  assert.deepEqual(sent.filter(([, code]) => code.startsWith("Key")).map(([sym]) => sym),
+    [0x79, 0x79, 0xfe51, 0xfe51, 0x20ac, 0x20ac, 0x20ac, 0x20ac]);
+});
+
 test("typing is sent as the host spelled it", () => {
   const { keys, sent } = setup();
   keys.sendKey(...SHIFT, true);

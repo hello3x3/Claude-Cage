@@ -15,6 +15,7 @@ import (
 	"al.essio.dev/pkg/shellescape"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
 )
 
 //go:embed cli_events_watch.py
@@ -174,7 +175,7 @@ func (s *Server) dispatchGuestNotification(raw guestChannelEvent) bool {
 			workspaceName = base
 		}
 	}
-	return s.notifications.publish(notificationEvent{
+	published := s.notifications.publish(notificationEvent{
 		ID:            raw.ID,
 		Kind:          raw.Event,
 		TerminalID:    terminalID,
@@ -183,6 +184,12 @@ func (s *Server) dispatchGuestNotification(raw guestChannelEvent) bool {
 		TerminalTitle: title,
 		WorkspaceName: workspaceName,
 	})
+	if published && sharedID != "" {
+		s.mobileNotifications.publish(mobilelink.TaskEvent{
+			Kind: raw.Event, SessionID: sharedID, Workspace: workspace,
+		})
+	}
+	return published
 }
 
 func (s *Server) notificationEvents(w http.ResponseWriter, r *http.Request) {
