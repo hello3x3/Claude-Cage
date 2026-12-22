@@ -303,9 +303,11 @@ export async function createWorkbench({
     else if (path === "/browser/preferences") {
       if (request.method() === "POST") {
         if (state.failSave) return route.fulfill({ status: 500, body: "浏览器设置保存失败，请重试" });
-        state.settings.browser_home_url = body.browser_home_url;
+        Object.assign(state.settings, body);
+        return route.fulfill({ json: body });
       }
-      result = { browser_home_url: state.settings.browser_home_url };
+      result = { browser_home_url: state.settings.browser_home_url,
+        browser_engine: state.settings.browser_engine || "firefox", chrome_available: false };
     }
     else if (path === "/browser/settings") {
       let tab = state.tabs.find(tab => tab.kind === "browser-settings");

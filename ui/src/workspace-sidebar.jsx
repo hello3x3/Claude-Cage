@@ -159,7 +159,7 @@ function BrowserRow({ item, name, selected, disabled, model, actions, onOpen, on
   const canAuthorize = item?.account_id && !item.unassigned && !item.account_bound && !authorizing;
   const canSplit = model?.panes.length > 1 && model.panes.some(pane => pane.id === item?.id);
   const canStop = item?.browser_only && item.running;
-  const hasMenu = canAuthorize || authorizing || enrolling || canSplit || canStop;
+  const hasMenu = !disabled;
   const main = flat || !item;
   return <div className={"account-desktop-row browser-instance-row" + (selected ? " active" : "")}
     onContextMenu={hasMenu ? event => { event.preventDefault(); setMenu(menuAnchor(event, event.currentTarget.querySelector(".sidebar-link"))); } : undefined}>
@@ -181,6 +181,9 @@ function BrowserRow({ item, name, selected, disabled, model, actions, onOpen, on
       <img src={claudeLogo} width="17" height="17" alt="" />
     </button>}
     {menu && hasMenu && <SidebarActionMenu id={id} menu={menu} label={label} onClose={() => setMenu(null)}>
+      <button role="menuitem" onClick={() => document.dispatchEvent(new CustomEvent("cage-show-favorites", { detail: item }))}>
+        <Folder size={15} />{tr("收藏夹")}
+      </button>
       {canAuthorize && <button role="menuitem" disabled={disabled || Boolean(enrollmentID)}
         onClick={() => authorizeAccount(item.account_id, true).catch(error => onStatus(error.message))}>
         <SquareTerminal size={15} />{tr("授权 Code")}

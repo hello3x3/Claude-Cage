@@ -124,6 +124,25 @@ test("Control keeps literal Latin shortcuts, dead keys and both AltGr representa
     [0x79, 0x79, 0xfe51, 0xfe51, 0x20ac, 0x20ac, 0x20ac, 0x20ac]);
 });
 
+test("committed AltGr text stays literal while a subsequent shortcut uses the held modifiers", () => {
+  const { keys, sent } = setup();
+  const alt = [0xffea, "AltRight"];
+  keys.sendKey(...CONTROL, true);
+  keys.sendKey(...alt, true);
+  keys.sendKey(0x40); // accountTextInput sends a confirmed @ without a physical key
+  keys.sendKey(0x61, "KeyA");
+  keys.sendKey(...alt, false);
+  keys.sendKey(...CONTROL, false);
+  const held = new Set(), typed = [];
+  for (const [symbol, , down] of sent) {
+    if (down && symbol < 128) typed.push([symbol, [...held]]);
+    if (down) held.add(symbol);
+    else held.delete(symbol);
+  }
+  assert.deepEqual(typed, [[0x40, []], [0x61, [CONTROL[0], alt[0]]]]);
+  assert.deepEqual([...held], []);
+});
+
 test("typing is sent as the host spelled it", () => {
   const { keys, sent } = setup();
   keys.sendKey(...SHIFT, true);

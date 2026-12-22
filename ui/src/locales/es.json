@@ -1,4 +1,8 @@
 {
+  "账号浏览器": "Navegador de la cuenta",
+  "启动主页": "Página de inicio",
+  "关闭对应账号的浏览器和 Desktop 后生效。两种浏览器分别保留登录状态。": "Cierra el navegador y Desktop de la cuenta para aplicar el cambio. Cada navegador conserva sus propias sesiones.",
+  "启用 Google Chrome 插件并安装应用后可切换。": "Activa el complemento de Google Chrome e instala la aplicación para cambiar de navegador.",
   "已导入 {0} 条本地 Code 会话": "Se importaron {0} sesiones locales de Code",
   "重新打开 Desktop": "Volver a abrir Desktop",
   "带入原 Desktop 的本地 Code 会话": "Importar las sesiones locales de Code del Desktop original",
@@ -29,7 +33,7 @@
   "本机控制": "Controlada desde este equipo",
   "本机启动的 Claude 正常退出后关闭标签": "Cerrar la pestaña de Claude iniciado en este equipo cuando termine normalmente",
   "默认关闭。停止、断开连接或锁定时保留已结束的标签。": "Desactivado de forma predeterminada. Al detener, desconectar o bloquear, la pestaña finalizada se conserva.",
-"share.unmounted": "El recurso compartido base se desmontó y la máquina virtual sigue en ejecución. Guarde el trabajo, detenga el entorno y vuelva a iniciarlo para montarlo de nuevo; las sesiones en curso se interrumpen. Esta vez no se reinicia solo.",
+  "share.unmounted": "El recurso compartido base se desmontó y la máquina virtual sigue en ejecución. Guarde el trabajo, detenga el entorno y vuelva a iniciarlo para montarlo de nuevo; las sesiones en curso se interrumpen. Esta vez no se reinicia solo.",
   "隐藏 Claude 账号名和邮箱": "Ocultar nombres y correos de las cuentas de Claude",
   "请先显示账号名以确认接续账号。": "Muestra los nombres para confirmar la cuenta de destino.",
   "browser.ssh.forward": "Error al conectar con el navegador: el entorno responde, pero el componente del navegador no aceptó el reenvío; puede que aún se esté iniciando o que esté detenido. Espera a que el entorno termine de iniciarse y vuelve a conectar el navegador; si el error continúa, reinicia el entorno.",
@@ -3805,5 +3809,12 @@
   "{0}（未启用）": "{0} (desactivada)",
   "{0}（无 IPv4）": "{0} (sin IPv4)",
   "{0}（请重新选择）": "{0} (vuelve a seleccionar)",
-  "{0}（不存在）": "{0} (no existe)"
+  "{0}（不存在）": "{0} (no existe)",
+  "网络尚未就绪，请先应用配置并通过联网检查。": "La red aún no está lista. Aplica la configuración y supera la comprobación de conexión.",
+  "配置导入环境的网络": "Configurar la red del entorno importado",
+  "中转默认沿用当前配置，可在这里调整。应用网络后，当前环境的所有账号都会使用这条线路。": "Se usan los nodos de retransmisión actuales de forma predeterminada; puedes cambiarlos aquí. Tras aplicar los cambios, todas las cuentas del entorno actual usarán esta ruta.",
+  "网络已就绪，可以继续导入账号数据。": "La red está lista. Puedes continuar con la importación de los datos de la cuenta.",
+  "请先配置并应用网络，通过检查后再继续。": "Configura y aplica la red; continúa cuando se complete la comprobación.",
+  "返回导入预览": "Volver a la vista previa de importación",
+  "下一步：导入账号数据": "Siguiente: importar los datos de la cuenta"
 }

@@ -804,6 +804,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	s.launchRequest(w, r, kind, func() error {
 		s.mu.Lock()
 		v.Preferences.BrowserHomeURL = s.preferences.BrowserHomeURL
+		v.Preferences.BrowserEngine = s.preferences.BrowserEngine
 		s.mu.Unlock()
 		return s.applyWithOptions(v, true, saveStaticDraft)
 	})

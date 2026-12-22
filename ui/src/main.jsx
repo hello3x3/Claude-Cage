@@ -35,11 +35,11 @@ import {
   resolveTextTransferTarget,
   supersedeDialog,
 } from "./workbench-dialog-state.mjs";
-import { api, normalizeURL, native, nativeAvailable } from "./api";
+import { api, native, nativeAvailable } from "./api";
 import { clientKeyboard, clientStorageKey, getClientContext, isRemoteClient, runtimeURL, runtimeSocketURL } from "./client-context.mjs";
 import { shareClipboard } from "./shared-clipboard.mjs";
 import { RemoteView, TerminalView, Modal } from "./views";
-import { canUseBrowserVault, usePasswordVault } from "./password-vault";
+import { BrowserFavorites } from "./browser-favorites";
 import { SettingsPanel } from "./settings";
 import { SetupProgress } from "./setup-progress";
 import { GuestSystemPicker, validGuestChoice } from "./guest-system-picker";
@@ -81,11 +81,10 @@ import { ClaudeDesktop } from "./claude-desktop";
 import { ClaudeAccountsPanel, useClaudeAccounts } from "./claude-accounts";
 import { AccountProvider, AccountGate, useAccount } from "./account";
 import { LoginReturn } from "./login-return";
-import { BrowserHeader, BrowserTabRail, TerminalHeader, ExpandSidebar, ExpandPane } from "./pane-headers";
+import { TerminalHeader, ExpandSidebar, ExpandPane } from "./pane-headers";
 import { useDownloadNotifications, useDesktopFiles } from "./browser-downloads";
 import { BrowserUploads } from "./browser-uploads";
 import { nativeChooserDesktops } from "./desktop-file-routing.mjs";
-import { BrowserSettingsPage } from "./browser-settings";
 import { AudioControls, MicrophoneIndicator, useAudioInput, useAudioOutput } from "./audio";
 import { EnvironmentClock } from "./environment-clock";
 import { ProjectDialog } from "./project-dialog";
@@ -107,7 +106,7 @@ import {
 } from "./workspace-state.mjs";
 import { SafetyPanel, interruptionReason } from "./safety";
 import { SafetyChecklistContext, SafetyMessage } from "./safety-message";
-import { networkLabel, networkState, isGuestLocalURL, exitStatusLabel } from "./safety-state.mjs";
+import { networkLabel, networkState, exitStatusLabel } from "./safety-state.mjs";
 import { needsProxySetup } from "./onboarding-state.mjs";
 import { NetworkLatency } from "./network-latency";
 import { NetworkSpeed } from "./network-speed";
@@ -194,7 +193,6 @@ function App() {
     [tabs, setTabs] = useState([]),
     [terminalTabsScope, setTerminalTabsScope] = useState(""),
     [browser, setBrowser] = useState({ tabs: [] }),
-    [browserSettingsRevision, setBrowserSettingsRevision] = useState(0),
     [settingsOpen, setSettingsOpen] = useState(false),
     [guestSystem, setGuestSystem] = useState(undefined),
     [startRequest, setStartRequest] = useState(null),
@@ -211,9 +209,6 @@ function App() {
     ),
     [sidebarResizing, setSidebarResizing] = useState(false),
     sidebarDrag = useRef(null),
-    [browserTabLayout, setBrowserTabLayout] = useState(
-      readLocal(clientStorageKey("cage-browser-tab-layout"), "horizontal"),
-    ),
     [selectedProject, setSelectedProject] = useState(""),
     [savedProjectOrder, setSavedProjectOrder] = useState(() =>
       readLocal(clientStorageKey("cage-sidebar-project-order"), {})),
@@ -319,7 +314,6 @@ function App() {
   const webPanes = panes.filter(tab => tab.kind !== "terminal");
   // Older controllers can still expose web tabs. Keep their shared lease
   // while any eligible tab exists, even when another tab is in front.
-  const passwordVault = usePasswordVault(Boolean(status?.ready && browser.tabs.some(canUseBrowserVault)), browser.active);
   const dualBrowser = split && webPanes.length === 2;
   const leftId = dualBrowser ? panes[0].id : "";
   const rightId = dualBrowser ? panes[1].id : "";
@@ -715,8 +709,7 @@ function App() {
     }
     setDesktopOpen(false);
     setHome(false);
-    if (tab?.kind === "browser-settings") setLayout({ active: id });
-    else setActive(id);
+    setActive(id);
     if (tab?.kind === "terminal") {
       setSelectedProject(tab.workspace);
       if (focusContent) {
@@ -744,7 +737,6 @@ function App() {
     const dragged = tabs.find(tab => tab.id === id);
     if (!box || !dragged || busy || !running || desktopOpen || tabs.length < 2 ||
         (dragged.kind !== "terminal" && current?.kind !== "terminal" && !document.elementFromPoint(x, y)?.closest("[data-terminal-pane]")) ||
-        dragged.kind === "browser-settings" || current?.kind === "browser-settings" ||
         x < box.left || x > box.right || y < box.top || y > box.bottom) return null;
 
     const underPointer = document.elementFromPoint(x, y);
@@ -871,14 +863,6 @@ function App() {
       ? previous.map(tab => tab.id === result.id ? { ...tab, ...result } : tab)
       : [...previous, result]);
     setLayout({ active: result.id });
-  };
-  const openBrowserSettings = async (section = "general") => {
-    const result = await action("/browser/settings", { mode: section });
-    if (result) showBrowserResult(result);
-  };
-  const openInternalPage = async (mode, id) => {
-    const result = await action("/browser/internal-page", { mode, id });
-    if (result) showBrowserResult(result);
   };
   const showLoginTab = async (result) => {
     if (result.desktop_instance_id) return focusBrowserLink(result);
@@ -1182,22 +1166,6 @@ function App() {
     if (report) notify(report, failed ? "error" : undefined);
     sessionsChanged();
     refreshStatus.current?.();
-  };
-  const navigate = async (id, address) => {
-    try {
-      const internal = /^cage:\/\/settings(?:#(general|appearance|privacy|extensions|about))?\/?$/.exec(address.trim());
-      if (internal) { await openBrowserSettings(internal[1] || "general"); return; }
-      const url = normalizeURL(address);
-      if (network.mode !== "open" && !isGuestLocalURL(url)) {
-        setSafetyOpen(true);
-        notify("请先完成关键检查，再访问外部网站。");
-        return;
-      }
-      await action("/browser/navigate", { id, url });
-      remote.current?.focus();
-    } catch (error) {
-      notify(error.message);
-    }
   };
   const stop = async () => {
     if (
@@ -1792,16 +1760,8 @@ function App() {
       }
       let handle;
       if (intent.type === "new-page") handle = newPage;
-      else if (intent.type === "add-favorite") handle = () => document.dispatchEvent(new Event("cage-add-favorite"));
-      else if (intent.type === "show-history") handle = () => document.dispatchEvent(new Event("cage-show-history"));
       else if (intent.type === "new-terminal") handle = newTerminalHere;
-      else if (intent.type === "focus-address") {
-        handle = () => {
-          const input = [...document.querySelectorAll("[data-browser-tab]")].find(node => node.dataset.browserTab === active)?.querySelector(".address-bar input");
-          input?.focus();
-          input?.select();
-        };
-      } else if (intent.type === "close-tab") {
+      else if (intent.type === "close-tab") {
         handle = () => closeTab(current);
       } else if (intent.type === "switch-index") {
         const tab = intent.digit === 9 ? switchTabs.at(-1) : switchTabs[intent.digit - 1];
@@ -2043,19 +2003,6 @@ function App() {
       setSavedTabs,
     );
   };
-  const reorder = (from, to, scopeOrder) => {
-    if (scopeOrder) {
-      const ids = new Set(scopeOrder);
-      let index = 0;
-      const order = displayTabs.map((tab) => ids.has(tab.id) ? scopeOrder[index++] : tab.id);
-      changeTabMetadata({ ...metadata, order });
-      return;
-    }
-    if (from === to) return;
-    const order = displayTabs.map((tab) => tab.id).filter((id) => id !== from);
-    order.splice(order.indexOf(to), 0, from);
-    changeTabMetadata({ ...metadata, order });
-  };
   const openedProject = async (path) => {
     await refreshSettings();
     await refreshStatus.current?.();
@@ -2143,8 +2090,6 @@ function App() {
     catch (error) { notify(error.message); }
     finally { setRecoveringEditor(false); }
   };
-  const paneTabs = tab => !dualBrowser ? browserTabs : browserTabs.filter(item =>
-    item.id === tab.id || (tab.id === leftId && item.id !== rightId));
   const loginBrowsers = backgroundBrowsers.concat(tabs.filter(t => t.terminalKind === "claude-login" && !t.closed).map(t => t.browser_instance_id));
   const loginWindows = (accountDesktops.catalog?.instances || []).filter(entry =>
     entry.running && entry.browser_profile && (loginBrowsers.includes(entry.id) ||
@@ -2165,26 +2110,21 @@ function App() {
   const enrollmentWindow = loginWindows.find(entry => entry.account_id === enrollmentAccountID);
   const returnTab = inLoginBrowser ? "terminal:" + terminalReturn.session :
     tabs.find(tab => tab.terminalKind === "claude-login" && !tab.closed && tab.browser_instance_id === activeDesktopID)?.id;
-  const browserHeader = tab => <BrowserHeader vault={passwordVault} onManageVault={() => openSettings("vault")} tab={tab} tabs={paneTabs(tab)} metadata={metadata}
-    loginReturn={<LoginReturn key={tab.id + ":" + tab.document} tab={tab} windows={loginWindows}
-      tabs={browserTabs} select={select} focus={entry => accountDesktops.act(entry, "focus")} />}
-    vertical={browserTabLayout === "vertical"}
-    ready={status.ready} busy={busy} focused={active === tab.id} compact={split} splitDrag={splitDrag}
-    sidebarButton={sidebarButton(paneSide(tab.id))} exitButton={expandButton(tab)}
-    triggerRef={tab.id === active ? terminalTrigger : undefined}
-    location={split ? `heading-${tab.id}` : "heading"} menu={terminalMenuAt(split ? `heading-${tab.id}` : "heading")}
-    back={tab.kind !== "browser-settings" && (browser.split?.history?.[tab.id]?.back ?? (tab.id === browser.active && browser.back))}
-    forward={tab.kind !== "browser-settings" && (browser.split?.history?.[tab.id]?.forward ?? (tab.id === browser.active && browser.forward))}
-    action={action} onSelect={select} onClose={closeTab} onRename={renameTab} onPin={pinTab} onReorder={reorder}
-    onNew={newPage} onNavigate={address => navigate(tab.id, address)} onOpen={openBrowserPage}
-    onSettings={openBrowserSettings}
-    onReload={() => tab.kind === "browser-settings" ? setBrowserSettingsRevision(value => value + 1) : action("/browser/reload", { id: tab.id })}
-    onCloseBrowser={!dualBrowser || tab.id === rightId ? closeBrowser : undefined}
-    downloads={downloads} onStatus={notify}
-    onEditor={() => openEditor(tab.workspace || workspace)} recoveringEditor={recoveringEditor}
-    onRecover={() => recoverEditor(tab)} />;
+  const workspaceHeader = tab => <header className="chrome">
+    {sidebarButton(paneSide(tab.id))}
+    {expandButton(tab)}
+    <LoginReturn key={tab.id + ":" + tab.document} tab={tab} windows={loginWindows}
+      tabs={browserTabs} select={select} focus={entry => accountDesktops.act(entry, "focus")} />
+    {tab.kind === "editor" && <button disabled={recoveringEditor} onClick={() => recoverEditor(tab)}>{tr("恢复编辑器")}</button>}
+    <button onClick={() => closeTab(tab)}>{tr("关闭")}</button>
+  </header>;
   const dialogs = (
     <>
+      {status?.ready && <BrowserFavorites onOpen={(url, target) => {
+        const current = desktopOpen && accountDesktops.panes.find(p => p.id === activeDesktopID && p.browser_profile);
+        const account = target || current;
+        return account ? accountDesktops.act(account, "browser-new", false, false, null, url) : openBrowserPage(url);
+      }} />}
       <AppUpdateDialog updates={appUpdates} onStatus={setStatus} />
       {dialog && (
         <Modal
@@ -2541,12 +2481,6 @@ function App() {
               defaultControl={remote}
               onActivePane={setActiveDesktopPane}
               model={accountDesktops}
-              terminalReturn={returnTab ? {
-                id: activeDesktopID,
-                onReturn: () => returnToTerminal(returnTab),
-                onLeave: () => setTerminalReturn(null),
-              } : null}
-              browserHome={settings?.browser_home_url}
               ready={Boolean(status.ready)}
               visible={desktopOpen && !settingsOpen && !managementPage}
               windowVisible={windowVisible}
@@ -2578,28 +2512,16 @@ function App() {
             {!storageRecovery && (status.vm_running || terminal) && (
               <>
                 {(browserVisible || retainBrowser) && (
-                  <section hidden={!browserVisible} className={`pane-lane browser-lane ${browserTabLayout === "vertical" ? "vertical-browser" : ""} ${dualBrowser ? "" : "split-" + paneSide(webPanes[0]?.id)}`}>
-                    {browserTabLayout === "vertical" && <BrowserTabRail tabs={browserTabs} metadata={metadata}
-                      active={liveBrowser?.id} ready={status.ready} busy={busy} splitDrag={splitDrag}
-                      sidebarButton={sidebarButton(paneSide(webPanes[0]?.id))}
-                      onSelect={select} onClose={closeTab} onRename={renameTab} onPin={pinTab} onReorder={reorder}
-                      onNew={newPage} />}
+                  <section hidden={!browserVisible} className={`pane-lane browser-lane ${dualBrowser ? "" : "split-" + paneSide(webPanes[0]?.id)}`}>
                     <div className="browser-headers">{webPanes.map(tab =>
                       <div key={paneSide(tab.id) || "single"} className="browser-header-cell" data-focused={active === tab.id}
                         onPointerDownCapture={() => focusHeader(tab)} onFocusCapture={() => focusHeader(tab)}>
-                        {browserHeader(tab)}
+                        {workspaceHeader(tab)}
                       </div>)}</div>
                     <div className="pane-body" onPointerDownCapture={() => {
                       if (!dualBrowser && liveBrowser?.id !== active) focusHeader(liveBrowser);
                     }}>
-                      {status.ready && liveBrowser?.kind === "browser-settings" && <BrowserSettingsPage
-                        key={`${liveBrowser.id}:${browserSettingsRevision}`} tab={liveBrowser} tabs={tabs}
-                        currentHome={settings.browser_home_url} layout={browserTabLayout}
-                        onLayoutChange={value => persist("cage-browser-tab-layout", value, setBrowserTabLayout)}
-                        onSectionChange={openBrowserSettings}
-                        onSaved={next => setSettings(previous => ({ ...previous, ...next }))}
-                        onInternal={openInternalPage} />}
-                      {status.ready && <RemoteView ref={remote} retainWhileHidden={retainBrowser} visible={Boolean(liveBrowserVisible && !settingsOpen && liveBrowser?.kind !== "browser-settings")}
+                      {status.ready && <RemoteView ref={remote} retainWhileHidden={retainBrowser} visible={Boolean(liveBrowserVisible && !settingsOpen)}
                         copyScope={webPanes.map(tab => `${tab.id}:${tab.document || ""}`).join("|")}
                         focused={dualBrowser || liveBrowser?.id === active} keyboard={status.keyboard}
                         systemClipboard={browser.capabilities?.systemClipboard !== false}
@@ -2854,6 +2776,9 @@ function App() {
             )}
           </main>
           <footer className="status-bar">
+            {returnTab && desktopOpen && !managementPage && !settingsOpen && <span>
+              <button type="button" onClick={() => returnToTerminal(returnTab)}>{tr("返回原终端")}</button>
+            </span>}
             {sidebarCollapsed && (pluginDesktopOpen || (!managementPage && desktopOpen && !storageRecovery)) && (
               <span className="desktop-sidebar-reveal" title={tr("展开侧栏")}>{sidebarButton()}</span>
             )}

@@ -59,6 +59,21 @@ export function guestKeys(send, timers = globalThis) {
   };
   const sendKey = (keysym, code, isDown) => {
     if (isDown === undefined) {
+      // Confirmed ASCII arrives without a physical code. AltGr may still
+      // hold Control on the wire. Keep the character literal, then restore
+      // the held modifiers for the next shortcut and its real releases.
+      if (!code && keysym >= 0x20 && keysym <= 0x7e && down.size) {
+        const modifiers = [...down].filter(([, sym]) =>
+          CONTROL.has(sym) || OTHER_MODIFIERS.has(sym) || LEVEL_SWITCH.has(sym) || SHIFT.has(sym));
+        if (modifiers.length) {
+          quietNow();
+          for (let i = modifiers.length - 1; i >= 0; i--) send(modifiers[i][1], modifiers[i][0], false);
+          send(keysym, code, true);
+          send(keysym, code, false);
+          for (const [key, sym] of modifiers) send(sym, key, true);
+          return;
+        }
+      }
       sendKey(keysym, code, true);
       sendKey(keysym, code, false);
       return;
